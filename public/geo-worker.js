@@ -35,7 +35,7 @@ onmessage = async ({ data: { id, fn, args } }) => {
     } else if (fn === 'prepare') {
       const [list, boundary, fresh] = args;     // list: [{key, name, geom}]
       areas = list;
-      const pkey = 'prep3:' + await hash(JSON.stringify(boundary));
+      const pkey = 'prep4:' + await hash(JSON.stringify(boundary));
       const cached = !fresh && await get(pkey);
       if (cached && cached.prep && cached.prep.v === 2 && Date.now() - cached.at < KEEP) prep = cached.prep;
       else {
@@ -49,7 +49,7 @@ onmessage = async ({ data: { id, fn, args } }) => {
       }
       // suggest a size per area from its street density (km of street per km²)
       const suggest = {};
-      for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 15 ? 'small' : d > 8 ? 'medium' : 'large'; }
+      for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
       result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
     } else if (fn === 'divide') {
       const [sizes] = args;                     // {areaKey: size}

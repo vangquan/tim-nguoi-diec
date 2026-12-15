@@ -127,16 +127,16 @@
           const a = id(x * TE + l[j - 1][0], y * TE + l[j - 1][1]), c = id(x * TE + l[j][0], y * TE + l[j][1]); nm.set(a < c ? a + ':' + c : c + ':' + a, name);
         }
       }
+      let seq = 0; // way ids: unique per tile and the same every time, so wards that share a tile do not count it twice
       if (tr) for (let i = 0; i < tr.length; i++) {
         const f = tr.feature(i); if (f.type !== 2) continue;
         const tags = tagsOf(f.properties); if (!tags) continue;
-        let part = 0;
         for (const ln of f.loadGeometry()) for (const l of clipLine(ln.map(p => [p.x, p.y]))) {
           const ids = []; for (const p of l) { const k = id(x * TE + p[0], y * TE + p[1]); if (ids[ids.length - 1] !== k) ids.push(k); }
           if (ids.length < 2) continue;
           const cnt = {}; for (let j = 1; j < ids.length; j++) { const s = nm.get(ids[j - 1] < ids[j] ? ids[j - 1] + ':' + ids[j] : ids[j] + ':' + ids[j - 1]); if (s) cnt[s] = (cnt[s] || 0) + 1; }
           const best = Object.entries(cnt).sort((p, q) => q[1] - p[1])[0];
-          ways.push({ type: 'way', id: ((x * 16384 + y) * 65536 + i) * 64 + (part++ % 64), nodes: ids, tags: best ? { ...tags, name: best[0] } : tags });
+          ways.push({ type: 'way', id: (x * 16384 + y) * 1048576 + (seq++), nodes: ids, tags: best ? { ...tags, name: best[0] } : tags });
         }
       }
       done++; say('Đang tải đường · {a}/{b}', 0.05 + 0.35 * done / jobs.length, { a: done, b: jobs.length });
@@ -461,7 +461,7 @@
     return geom;
   }
   // ---- step 2 (fast, repeatable): group atoms into territories of about `target` km ----
-  const SIZES = { small: 3, medium: 6, large: 12 };
+  const SIZES = { small: 6, medium: 12, large: 24 };
   function adjacency(atoms) {
     const owners = new Map();
     atoms.forEach((a, i) => { for (const ring of a.geom.coordinates) for (let j = 1; j < ring.length; j++) { const k = ek(ring[j - 1], ring[j]); const o = owners.get(k); if (o) o.push(i); else owners.set(k, [i]); } });
@@ -678,5 +678,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { searchAreas, lookup, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { joinFaces, searchAreas, lookup, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);
