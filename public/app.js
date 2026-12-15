@@ -107,6 +107,25 @@ function render() {
 }
 
 // ---------- maps ----------
+// straight boundary lines that follow no street (app-made cuts): drawn dashed. Only those still between two territories.
+let cutMemo = null;
+function cutsFC(segs, check) {
+  if (!segs || !segs.length) return fc();
+  let list = segs;
+  if (check) {
+    if (cutMemo && cutMemo[0] === D.territories && cutMemo[1] === segs) return cutMemo[2];
+    const fs = D.territories.map(t => { const f = T.feature(t.geom); f.bbox = T.bbox(f); return f; });
+    const at = p => fs.findIndex(f => p[0] >= f.bbox[0] && p[0] <= f.bbox[2] && p[1] >= f.bbox[1] && p[1] <= f.bbox[3] && T.booleanPointInPolygon(p, f));
+    list = segs.filter(([p, q]) => {
+      const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy) || 1, o = 0.00003;
+      const a = at([m[0] - dy / L * o, m[1] + dx / L * o]), b = at([m[0] + dy / L * o, m[1] - dx / L * o]);
+      return a >= 0 && b >= 0 && a !== b;
+    });
+  }
+  const out = fc(list.map(c => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: c }, properties: {} })));
+  if (check) cutMemo = [D.territories, segs, out];
+  return out;
+}
 function terrFC(focus) {
   return { type: 'FeatureCollection', features: D.territories.map((t, i) => ({ type: 'Feature', id: t.id, geometry: t.geom, properties: { id: t.id, num: t.num, st: t.status, col: TC[i % 6], dim: focus && focus !== t.id ? 1 : 0 } })) };
 }
@@ -132,6 +151,8 @@ function addLayers(m, { people, focus, onTerr, onPerson }) {
   m.addLayer({ id: 'terr-fill', type: 'fill', source: 'terr', paint: { 'fill-color': ['match', ['get', 'st'], 'done', '#34C759', 'going', '#FF9500', 'empty', '#8E8E93', 'emptyPending', '#8E8E93', ['get', 'col']], 'fill-opacity': ['case', ['==', ['get', 'dim'], 1], 0.04, 0.22] } });
   m.addLayer({ id: 'terr-line', type: 'line', source: 'terr', paint: { 'line-color': ['match', ['get', 'st'], 'done', '#248A3D', 'going', '#C46A00', ['get', 'col']], 'line-width': ['case', ['==', ['get', 'dim'], 1], 1, 2.5] } });
   m.addLayer({ id: 'terr-sel', type: 'line', source: 'terr', filter: ['==', ['get', 'id'], -1], paint: { 'line-color': '#D70015', 'line-width': 5 } });
+  m.addSource('cuts', { type: 'geojson', data: cutsFC(D.settings && D.settings.cuts, true) });
+  m.addLayer({ id: 'cuts', type: 'line', source: 'cuts', paint: { 'line-color': '#1C1C1E', 'line-width': 2.5, 'line-dasharray': [1.5, 1.5] } });
   if (m.getStyle().glyphs) m.addLayer({ id: 'terr-num', type: 'symbol', source: 'terr', layout: { 'text-field': ['get', 'num'], 'text-font': font, 'text-size': 15 }, paint: { 'text-color': '#1C1C1E', 'text-halo-color': '#fff', 'text-halo-width': 2 } });
   if (people) {
     m.addSource('ppl', { type: 'geojson', data: pplFC() });
@@ -359,7 +380,7 @@ function chosenHTML() {
 function resultsHTML() {
   const R = TS.results, kmTot = R.reduce((a, x) => a + (x.km || 0), 0);
   const list = TS.mode === 'draw' ? [{ key: 'draw', name: t('Vùng tự vẽ') }] : readyAreas();
-  return `<div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực có số km đường phố gần bằng nhau: Nhỏ khoảng 3 km, Vừa khoảng 6 km, Lớn khoảng 12 km. Trong cùng một phường, chỗ đông nhà tự có khu vực nhỏ hơn chỗ thưa nhà.')}</div><div class="note" style="margin-top:6px">${tt('Tổng cộng khoảng {k} km đường.', { k: Math.round(kmTot) })}${TS.cachedAt ? ' ' + tt('Dùng dữ liệu đường đã tải ngày {d}.', { d: new Date(TS.cachedAt).toLocaleDateString() }) : ''}</div></div>
+  return `<div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực có lượng đường phố gần bằng nhau: Nhỏ khoảng 3 km, Vừa khoảng 6 km, Lớn khoảng 12 km (ngõ nhỏ tính một nửa). Chỗ đông nhà tự có khu vực nhỏ hơn chỗ thưa nhà.')}</div>${TS.cuts && TS.cuts.length ? `<div class="note" style="margin-top:6px;display:flex;gap:8px;align-items:center"><svg width="28" height="6" aria-hidden="true" style="flex:none"><line x1="0" y1="3" x2="28" y2="3" stroke="currentColor" stroke-width="2.5" stroke-dasharray="4 4"/></svg><span>${tt('Đường nét đứt là ranh giới không theo con đường nào. App cắt thẳng ở đó để khu vực vừa cỡ.')}</span></div>` : ''}<div class="note" style="margin-top:6px">${tt('Tổng cộng khoảng {k} km đường.', { k: Math.round(kmTot) })}${TS.cachedAt ? ' ' + tt('Dùng dữ liệu đường đã tải ngày {d}.', { d: new Date(TS.cachedAt).toLocaleDateString() }) : ''}</div></div>
   <div class="grp" style="margin-bottom:0">${tt('Cỡ khu vực cho từng nơi')}</div><div class="note" style="margin:0 4px">${tt('App đã gợi ý theo mật độ đường phố. Đổi cỡ là thấy ngay trên bản đồ.')}</div>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="note">${tt('Đặt tất cả')}:</span>${SIZES3.map(s => `<button class="btn" data-act="psizeall" data-v="${s}" style="min-height:40px;font-size:15px;padding:6px 14px">${tt(SIZE_LABEL[s])}</button>`).join('')}${TS.dividing ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ''}</div>
   <div class="card">${list.map(a => `<div class="row" style="flex-wrap:wrap;gap:8px"><span class="tx"><b>${esc(a.name)}</b>${TS.suggestSize[a.key] ? `<div class="s">${tt('Gợi ý: {n}', { n: t(SIZE_LABEL[TS.suggestSize[a.key]]) })}</div>` : ''}</span><div class="seg" style="width:100%">${SIZES3.map(s => `<button data-act="psize" data-k="${a.key}" data-v="${s}" aria-pressed="${(TS.sizes[a.key] || 'medium') === s}" style="min-height:40px">${tt(SIZE_LABEL[s])}</button>`).join('')}</div></div>`).join('')}</div>
@@ -385,6 +406,7 @@ function refreshSetup() {
   m.getSource('sg').setData(fc(TS.suggest.map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
   m.getSource('pts').setData(fc(TS.draw.map(p => T.point(p))));
   m.getSource('terr').setData(TS.results ? fc(TS.results.map((x, i) => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: TC[i % 6], dim: 0 } }))) : fc());
+  if (m.getSource('cuts')) m.getSource('cuts').setData(TS.results ? cutsFC(TS.cuts) : fc());
   for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
 }
 function fitSetup() {
@@ -469,7 +491,7 @@ function progressSheet() {
 }
 async function redivide() {
   TS.dividing = true; refreshSetup();
-  try { TS.results = await wcall('divide', [TS.sizes]); } catch (e) { toast(e.message); }
+  try { const r = await wcall('divide', [TS.sizes]); TS.results = r.list; TS.cuts = r.cuts; } catch (e) { toast(e.message); }
   TS.dividing = false; refreshSetup();
 }
 
@@ -615,7 +637,7 @@ const A = {
       const p = await wcall('prepare', [list, b, fresh], say);
       TS.suggestSize = p.suggest; TS.sizes = { ...p.suggest };
       say('Đang chia khu vực', 0.97);
-      TS.results = await wcall('divide', [TS.sizes], say);
+      { const r = await wcall('divide', [TS.sizes], say); TS.results = r.list; TS.cuts = r.cuts; }
       TS.cachedAt = p.cachedAt; TS.boundary = b; TS.cam = null; closeSheet(); render();
     } catch (x) { closeSheet(); if (x.message !== t('Đã dừng')) toast(t('Không chia được: {m}', { m: x.message })); }
   },
@@ -623,7 +645,7 @@ const A = {
   tredo: () => { TS.results = null; TS.cam = null; render(); },
   psize: (e, el) => { TS.sizes[el.dataset.k] = el.dataset.v; redivide(); },
   psizeall: (e, el) => { for (const k of Object.keys(TS.suggestSize)) TS.sizes[k] = el.dataset.v; redivide(); },
-  tsave: async () => { busy(); const R = TS.results; await api('PUT', '/territories', { replaceAll: true, add: R.map(({ num, name, geom }) => ({ num, name, geom })), boundary: TS.boundary }); TS = null; await load(); closeSheet(); stack = [['home']]; render(); toast(t('Đã lưu {n} khu vực', { n: D.territories.length })); },
+  tsave: async () => { busy(); const R = TS.results; await api('PUT', '/territories', { replaceAll: true, add: R.map(({ num, name, geom }) => ({ num, name, geom })), boundary: TS.boundary, cuts: TS.cuts || [] }); TS = null; await load(); closeSheet(); stack = [['home']]; render(); toast(t('Đã lưu {n} khu vực', { n: D.territories.length })); },
   emode: (e, el) => { ED.mode = el.dataset.v; ED.line = []; render(); },
   ecancel: () => { ED.mode = null; ED.line = []; render(); },
   edosplit: async () => {

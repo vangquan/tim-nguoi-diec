@@ -155,7 +155,7 @@ async function api(req, env, url) {
       territories: ts.results.map(t => ({ ...t, geom: JSON.parse(t.geom) })),
       people, visits: vs.results,
       users: us.results.filter(x => !x.removed).map(x => ({ id: x.id, name: x.name, role: x.role, roleName: ROLES[x.role], admin: !!x.admin, until: x.until })),
-      settings: { congregation: await setting(db, 'congregation', ''), campaign: await setting(db, 'campaign', null), remind: await setting(db, 'remind', true), locked, boundary: await setting(db, 'boundary', null) },
+      settings: { congregation: await setting(db, 'congregation', ''), campaign: await setting(db, 'campaign', null), remind: await setting(db, 'remind', true), locked, boundary: await setting(db, 'boundary', null), cuts: await setting(db, 'cuts', []) },
     });
   }
 
@@ -238,6 +238,7 @@ async function api(req, env, url) {
     for (const id of body.remove || []) stmts.push(db.prepare(`DELETE FROM territories WHERE id=?`).bind(id));
     for (const t of body.add || []) stmts.push(db.prepare(`INSERT INTO territories(num,name,geom,status) VALUES(?,?,?,?)`).bind(String(t.num), String(t.name || '').slice(0, 120), JSON.stringify(t.geom), t.status || 'none'));
     for (const t of body.update || []) stmts.push(db.prepare(`UPDATE territories SET num=COALESCE(?,num), name=COALESCE(?,name), geom=COALESCE(?,geom) WHERE id=?`).bind(t.num ?? null, t.name ?? null, t.geom ? JSON.stringify(t.geom) : null, t.id));
+    if (body.cuts) stmts.push(db.prepare(`INSERT INTO settings(k,v) VALUES('cuts',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(JSON.stringify(body.cuts)));
     if (body.boundary) stmts.push(db.prepare(`INSERT INTO settings(k,v) VALUES('boundary',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(JSON.stringify(body.boundary)));
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
     await reassignAll(db);

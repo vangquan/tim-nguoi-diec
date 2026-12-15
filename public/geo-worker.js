@@ -1,5 +1,5 @@
 // Heavy territory work runs here so the page never freezes.
-// Roads are downloaded per ward as soon as the ward is chosen, one download at a time, and kept for 30 days.
+// Roads (streets, lanes and paths) are downloaded per ward as soon as the ward is chosen, one download at a time, and kept for 30 days.
 importScripts('/vendor/turf.min.js', '/vendor/osmtogeojson.js', '/geo.js');
 const DB = 'tnd-geo', ST = 'prep', KEEP = 30 * 864e5;
 const db = () => new Promise((ok, no) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore(ST); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -13,10 +13,10 @@ function roadsFor(key, geom, fresh, say) {
   if (!fresh && mem.has(key)) return Promise.resolve(mem.get(key));
   const job = chain.then(async () => {
     if (!fresh && mem.has(key)) return mem.get(key);
-    const c = !fresh && await get('roads:' + key);
+    const c = !fresh && await get('roads2:' + key);
     if (c && Date.now() - c.at < KEEP) { mem.set(key, c.r); return c.r; }
     const r = await Geo.roads(geom, say);
-    mem.set(key, r); put('roads:' + key, { at: Date.now(), r });
+    mem.set(key, r); put('roads2:' + key, { at: Date.now(), r });
     return r;
   });
   chain = job.catch(() => {});
@@ -35,9 +35,9 @@ onmessage = async ({ data: { id, fn, args } }) => {
     } else if (fn === 'prepare') {
       const [list, boundary, fresh] = args;     // list: [{key, name, geom}]
       areas = list;
-      const pkey = 'prep:' + await hash(JSON.stringify(boundary));
+      const pkey = 'prep2:' + await hash(JSON.stringify(boundary));
       const cached = !fresh && await get(pkey);
-      if (cached && Date.now() - cached.at < KEEP) prep = cached.prep;
+      if (cached && cached.prep && cached.prep.v === 2 && Date.now() - cached.at < KEEP) prep = cached.prep;
       else {
         const all = [];
         for (let i = 0; i < list.length; i++) {
@@ -49,8 +49,8 @@ onmessage = async ({ data: { id, fn, args } }) => {
       }
       // suggest a size per area from its street density (km of street per km²)
       const suggest = {};
-      for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 6 ? 'medium' : 'large'; }
-      result = { cachedAt: cached && Date.now() - cached.at < KEEP ? cached.at : null, km: prep.km, suggest };
+      for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 20 ? 'small' : d > 9 ? 'medium' : 'large'; }
+      result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
     } else if (fn === 'divide') {
       const [sizes] = args;                     // {areaKey: size}
       const feats = areas.map(a => [a.key, turf.feature(a.geom)]);
