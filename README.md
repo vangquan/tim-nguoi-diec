@@ -1,7 +1,7 @@
 # Tìm người Điếc
 
 App giúp hội thánh ngôn ngữ ký hiệu tìm, lưu và thăm lại người Điếc theo khu vực.
-Chạy trên iPhone, iPad, Android và máy tính, trong trình duyệt. Miễn phí.
+Chạy trên iPhone, iPad, Android và máy tính, trong trình duyệt. Miễn phí. Giao diện có tiếng Việt, English, 한국어 và 日本語.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/vangquan/tim-nguoi-diec)
 

@@ -184,18 +184,18 @@
     const area = T.feature(boundary);
     const bb = bboxStr(area);
     say('Đang tải đường lớn', 0.05);
-    const major = await root.Geo.overpass(`[out:json][timeout:180];way["highway"~"^(${MAJOR})$"](${bb});out body;>;out skel qt;`, n => say(`Đang tải đường lớn · ${(n / 1e6).toFixed(1)} MB`, 0.1));
+    const major = await root.Geo.overpass(`[out:json][timeout:180];way["highway"~"^(${MAJOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường lớn · {n} MB', 0.1, { n: (n / 1e6).toFixed(1) }));
     say('Đang tìm các ô giữa đường lớn', 0.2);
     const supers = clipCells(graphFaces(major, area), area);
-    say(`Có ${supers.length} ô lớn. Đang tải đường nhỏ`, 0.3);
-    const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say(`Đang tải đường nhỏ · ${(n / 1e6).toFixed(1)} MB`, 0.4));
+    say('Có {n} ô lớn. Đang tải đường nhỏ', 0.3, { n: supers.length });
+    const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường nhỏ · {n} MB', 0.4, { n: (n / 1e6).toFixed(1) }));
     const L = lenKm(minor);
     const minorFaces = graphFaces(minor, area);
     // index minor faces by centroid for quick lookup per super block
     const mf = minorFaces.map(f => ({ f, c: T.centroid(f).geometry.coordinates }));
     const out = [];
     for (let i = 0; i < supers.length; i++) {
-      say(`Đang chia ô ${i + 1} trên ${supers.length}`, 0.5 + 0.45 * i / supers.length);
+      say('Đang chia ô {a} trên {b}', 0.5 + 0.45 * i / supers.length, { a: i + 1, b: supers.length });
       if (i % 5 === 0) await new Promise(r => setTimeout(r));
       const sb = supers[i], km2 = T.area(sb) / 1e6;
       const dens = L(sb) / Math.max(km2, 0.01);            // km of road per km²

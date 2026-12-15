@@ -111,7 +111,7 @@ async function api(req, env, url) {
     if (!env.SETUP_CODE || body.code !== env.SETUP_CODE) return err(403, 'Mã cài đặt không đúng');
     const id = rid(), tok = rid(24);
     await db.batch([
-      db.prepare(`INSERT INTO users(id,name,role,admin,created) VALUES(?,?,?,1,?)`).bind(id, String(body.name || 'Trưởng lão').slice(0, 60), ROLES[body.role] ? body.role : 'so', now()),
+      db.prepare(`INSERT INTO users(id,name,role,admin,created) VALUES(?,?,?,1,?)`).bind(id, String(body.name || 'Trưởng lão').slice(0, 60), ['so', 'elder'].includes(body.role) ? body.role : 'so', now()),
       db.prepare(`INSERT INTO sessions VALUES(?,?,?)`).bind(await sha(tok), id, now()),
       db.prepare(`INSERT INTO settings(k,v) VALUES('congregation',?)`).bind(JSON.stringify(String(body.congregation || '').slice(0, 80))),
     ]);
