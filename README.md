@@ -60,5 +60,5 @@ Quyền **quản lý** (người dùng, thùng rác, xóa theo yêu cầu, tạm
 
 ## Phần mềm dùng trong app
 
-Bản đồ nền [OpenFreeMap](https://openfreemap.org) và dữ liệu [OpenStreetMap](https://www.openstreetmap.org/copyright).
-Thư viện [MapLibre GL JS](https://maplibre.org) (BSD-3), [Turf](https://turfjs.org) (MIT), [osmtogeojson](https://github.com/tyrasd/osmtogeojson) (MIT), biểu tượng [Lucide](https://lucide.dev) (ISC).
+Bản đồ nền và dữ liệu đường phố từ [OpenFreeMap](https://openfreemap.org); tìm phường, xã bằng [Nominatim](https://nominatim.org). Dữ liệu © [OpenStreetMap](https://www.openstreetmap.org/copyright).
+Thư viện [MapLibre GL JS](https://maplibre.org) (BSD-3), [Turf](https://turfjs.org) (MIT), [vector-tile-js](https://github.com/mapbox/vector-tile-js) và [pbf](https://github.com/mapbox/pbf) (BSD-3), biểu tượng [Lucide](https://lucide.dev) (ISC).

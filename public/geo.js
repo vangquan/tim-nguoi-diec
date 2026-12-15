@@ -1,59 +1,153 @@
-// Tự chia khu vực theo đường phố (OpenStreetMap). Chạy trong trình duyệt; cần turf và osmtogeojson.
+// Tự chia khu vực theo đường phố (dữ liệu OpenStreetMap). Chạy trong trình duyệt; cần turf và vector-tile.
 (function (root) {
   const T = root.turf;
-  const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
-
-  async function overpass(q, onBytes) {
-    let last;
-    for (const url of OVERPASS) {
+  // ---- place search, outlines and neighbours: OpenStreetMap's Nominatim (fast; at most one request a second) ----
+  const NOM = 'https://nominatim.openstreetmap.org/';
+  // one request a second, as Nominatim asks; searches the person typed go first, background lookups wait
+  const nq = []; let nTimer = null, nLast = 0;
+  function nominatim(path, params, prio = 0) {
+    return new Promise((ok, no) => { nq.push({ path, params, prio, ok, no }); nPump(); });
+  }
+  function nPump() {
+    if (nTimer || !nq.length) return;
+    nTimer = setTimeout(async () => {
+      nTimer = null; nq.sort((a, b) => b.prio - a.prio); const j = nq.shift(); nLast = Date.now(); nPump();
       try {
-        let r;
-        for (let k = 0; k < 4; k++) { // the free server says "busy" (429/504) when asked too often: wait and retry
-          r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
-          if (r.status !== 429 && r.status !== 504) break;
-          await new Promise(ok => setTimeout(ok, 4000 * (k + 1)));
-        }
-        if (!r.ok) throw new Error('Overpass ' + r.status);
-        if (!onBytes || !r.body) return await r.json();
-        const rd = r.body.getReader(); const parts = []; let n = 0;
-        for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; onBytes(n); }
-        const all = new Uint8Array(n); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
-        return JSON.parse(new TextDecoder().decode(all));
-      } catch (e) { last = e; }
+        const qs = new URLSearchParams({ format: 'jsonv2', 'accept-language': 'vi', ...j.params });
+        const r = await fetch(NOM + j.path + '?' + qs);
+        if (!r.ok) throw new Error('Nominatim ' + r.status);
+        j.ok(await r.json());
+      } catch (e) { j.no(e); }
+    }, Math.max(0, nLast + 1100 - Date.now()));
+  }
+  const isArea = e => e.osm_type === 'relation' && e.category === 'boundary' && e.type === 'administrative' && e.geojson && /Polygon/.test(e.geojson.type);
+  const norm = x => (x || '').toLowerCase().normalize('NFC').replace(/^(phường|xã|đặc khu|thị trấn|quận|huyện|thị xã|thành phố|tỉnh)\s+/, '').trim();
+  const parentOf = e => { const p = (e.display_name || '').split(',').map(s => s.trim()).filter(s => s && !/^\d+$/.test(s) && !/^(việt nam|vietnam)$/i.test(s)); return p.slice(1).join(', '); };
+  const toArea = (e, term) => ({ id: String(e.osm_id), name: e.name || e.display_name.split(',')[0], level: +((e.extratags || {}).admin_level) || 0, parent: parentOf(e), geom: e.geojson, term, exact: !!term && norm(e.name) === norm(term), rank: e.importance || 0 });
+  // search one or more names (separated by commas); onPart shows results as each name comes back
+  async function searchAreas(text, onPart = () => {}) {
+    const terms = text.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean).slice(0, 15);
+    const out = [];
+    for (const term of terms) {
+      const d = await nominatim('search', { q: term, countrycodes: 'vn', limit: 10, polygon_geojson: 1, extratags: 1, dedupe: 1 }, 2);
+      for (const e of d) if (isArea(e) && !out.some(o => o.id === String(e.osm_id))) out.push(toArea(e, term));
+      onPart(out.slice());
     }
-    throw last;
+    return out;
+  }
+  // outlines for areas by id
+  async function lookup(ids) {
+    const out = [];
+    for (let i = 0; i < ids.length; i += 40) {
+      const d = await nominatim('lookup', { osm_ids: ids.slice(i, i + 40).map(x => 'R' + x).join(','), polygon_geojson: 1, extratags: 1 }, 1);
+      for (const e of d) if (isArea(e)) out.push(toArea(e, ''));
+    }
+    return out;
+  }
+  // areas that touch this one: ask "what is here?" at points just outside its edge, all round
+  async function neighbours(area, onName = () => {}) {
+    let poly = area.geom; if (poly.type === 'MultiPolygon') poly = { type: 'Polygon', coordinates: poly.coordinates.slice().sort((a, b) => T.area(T.polygon(b)) - T.area(T.polygon(a)))[0] };
+    const f = T.feature(poly), ring = T.lineString(poly.coordinates[0]), L = T.length(ring);
+    const n = Math.max(8, Math.min(16, Math.round(L / 1.2)));
+    const found = new Map();
+    for (let k = 0; k < n; k++) {
+      const p = T.along(ring, L * (k + 0.5) / n).geometry.coordinates, q = T.along(ring, Math.min(L, L * (k + 0.5) / n + 0.02)).geometry.coordinates;
+      const br = T.bearing(p, q);
+      let o = T.destination(p, 0.3, br + 90).geometry.coordinates;
+      if (T.booleanPointInPolygon(o, f)) o = T.destination(p, 0.3, br - 90).geometry.coordinates;
+      try {
+        const e = await nominatim('reverse', { lat: o[1].toFixed(6), lon: o[0].toFixed(6), zoom: 12, extratags: 1 }, 0);
+        const lv = +((e.extratags || {}).admin_level) || 0;
+        if (e.osm_type === 'relation' && String(e.osm_id) !== String(area.id) && (!area.level || lv === area.level) && !found.has(String(e.osm_id))) {
+          const s = { id: String(e.osm_id), name: e.name || (e.display_name || '').split(',')[0], level: lv, geom: null };
+          found.set(s.id, s); onName(s);
+        }
+      } catch (x) {}
+    }
+    if (found.size) for (const a of await lookup([...found.keys()])) { const s = found.get(a.id); if (s) s.geom = a.geom; }
+    return [...found.values()];
   }
 
-  // ---- search administrative areas (xã, phường, quận, huyện) by name ----
-  async function searchAreas(text) {
-    const terms = text.split(/[,;\n]+/).map(x => x.trim().replace(/["\\|()]/g, '')).filter(Boolean).slice(0, 15);
-    if (!terms.length) return [];
-    const q = `[out:json][timeout:60];area["ISO3166-1"="VN"][admin_level=2]->.vn;rel(area.vn)["boundary"="administrative"]["name"~"${terms.join('|')}",i];out tags 80;`;
-    const d = await root.Geo.overpass(q);
-    const norm = x => x.toLowerCase().normalize('NFC');
-    return d.elements.map(e => {
-      const name = e.tags.name || '';
-      const term = terms.find(t => norm(name).includes(norm(t))) || '';
-      return { id: e.id, name, level: +e.tags.admin_level || 0, term, exact: norm(name).replace(/^(phường|xã|quận|huyện|thị xã|thành phố)\s+/, '') === norm(term) };
-    }).sort((a, b) => terms.indexOf(a.term) - terms.indexOf(b.term) || b.exact - a.exact || b.level - a.level);
+  // ---- streets: from OpenFreeMap's vector map tiles (the same fast server that draws the base map) ----
+  const TZ = 14, TE = 4096;
+  let tileUrl = null;
+  async function tileTemplate() {
+    if (tileUrl) return tileUrl;
+    const r = await fetch('https://tiles.openfreemap.org/planet'); if (!r.ok) throw new Error('Tiles ' + r.status);
+    tileUrl = (await r.json()).tiles[0]; return tileUrl;
   }
-  async function areaGeometry(relId) {
-    const d = await overpass(`[out:json][timeout:90];rel(${relId});out body;>;out skel qt;`);
-    const gj = root.osmtogeojson(d);
-    const f = gj.features.find(x => /Polygon/.test(x.geometry.type));
-    if (!f) throw new Error('Không có đường ranh giới');
-    return f.geometry;
+  const lon2x = l => (l + 180) / 360 * (1 << TZ), lat2y = a => (1 - Math.log(Math.tan(a * Math.PI / 180) + 1 / Math.cos(a * Math.PI / 180)) / Math.PI) / 2 * (1 << TZ);
+  const W = TE * (1 << TZ); // world size in tile units
+  const X2lon = X => X / W * 360 - 180, Y2lat = Y => Math.atan(Math.sinh(Math.PI * (1 - 2 * Y / W))) * 180 / Math.PI;
+  function tagsOf(p) {
+    const c = p.class || '', t = {};
+    if (p.brunnel === 'bridge') t.bridge = 'yes'; if (p.brunnel === 'tunnel') t.tunnel = 'yes';
+    if (new RegExp('^(' + MAJOR + ')$').test(c)) t.highway = c + (p.ramp ? '_link' : '');
+    else if (c === 'minor') t.highway = 'residential';
+    else if (c === 'service') { t.highway = 'service'; if (p.service) t.service = p.service; }
+    else if (c === 'track') t.highway = 'track';
+    else if (c === 'path') { const s = p.subclass || ''; if (s === 'pedestrian') t.highway = 'pedestrian'; else if (s === 'footway') t.highway = 'footway'; else if (/^(path|cycleway|bridleway)$/.test(s)) t.highway = 'path'; else return null; }
+    else return null;
+    return t;
   }
-
-  // ---- neighbouring administrative areas (share a boundary way, same level) ----
-  // one request: the area's own outline + every area of the same level that shares a border with it
-  async function neighbours(relId, level) {
-    const d = await root.Geo.overpass(`[out:json][timeout:90];rel(${relId});way(r)->.w;(rel(${relId});rel(bw.w)["boundary"="administrative"]["admin_level"="${level}"];);out body;>;out skel qt;`);
-    const gj = root.osmtogeojson(d);
-    const all = gj.features.filter(f => /Polygon/.test(f.geometry.type) && /^relation\//.test(String(f.id)))
-      .map(f => ({ id: String(f.id).split('/')[1], name: (f.properties.tags || f.properties).name || '', level, geom: f.geometry }));
-    const self = all.find(x => x.id === String(relId));
-    return { self: self ? self.geom : null, list: all.filter(x => x.id !== String(relId)) };
+  // clip a polyline (tile units) to the tile square, so roads in the tile's margin are not counted twice
+  function clipLine(pts) {
+    const out = []; let cur = null;
+    for (let i = 1; i < pts.length; i++) {
+      let [x0, y0] = pts[i - 1], [x1, y1] = pts[i], t0 = 0, t1 = 1; const dx = x1 - x0, dy = y1 - y0; let ok = true;
+      for (const [p, q] of [[-dx, x0], [dx, TE - x0], [-dy, y0], [dy, TE - y0]]) {
+        if (p === 0) { if (q < 0) { ok = false; break; } continue; }
+        const r = q / p; if (p < 0) { if (r > t1) { ok = false; break; } if (r > t0) t0 = r; } else { if (r < t0) { ok = false; break; } if (r < t1) t1 = r; }
+      }
+      if (!ok || t1 - t0 < 1e-9) { cur = null; continue; }
+      const a = [x0 + t0 * dx, y0 + t0 * dy], b = [x0 + t1 * dx, y0 + t1 * dy];
+      if (!cur || cur[cur.length - 1][0] !== a[0] || cur[cur.length - 1][1] !== a[1]) { cur = [a]; out.push(cur); }
+      cur.push(b); if (t1 < 1) cur = null;
+    }
+    return out.filter(l => l.length > 1);
+  }
+  async function roads(geom, say = () => {}) {
+    const b = T.bbox(T.feature(geom)), url = await tileTemplate();
+    const x0 = Math.floor(lon2x(b[0])), x1 = Math.floor(lon2x(b[2])), y0 = Math.floor(lat2y(b[3])), y1 = Math.floor(lat2y(b[1]));
+    const jobs = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
+    const nodes = new Map(), ways = [];
+    let done = 0;
+    const one = async ([x, y]) => {
+      let buf = null;
+      for (let k = 0; k < 3 && !buf; k++) { try { const r = await fetch(url.replace('{z}', TZ).replace('{x}', x).replace('{y}', y)); if (r.ok) buf = await r.arrayBuffer(); else if (r.status === 404 || r.status === 204) buf = new ArrayBuffer(0); } catch (e) { await new Promise(ok => setTimeout(ok, 1500 * (k + 1))); } }
+      if (!buf) throw new Error('Không tải được bản đồ');
+      const vt = new root.VectorTile(new root.Pbf(new Uint8Array(buf))), tr = vt.layers.transportation, tn = vt.layers.transportation_name;
+      const id = (X, Y) => { const ix = Math.round(X), iy = Math.round(Y), k = ix * 134217728 + iy; if (!nodes.has(k)) nodes.set(k, { type: 'node', id: k, lon: X2lon(ix), lat: Y2lat(iy) }); return k; };
+      // street names: per segment, so they can be put on the matching street lines
+      const nm = new Map();
+      if (tn) for (let i = 0; i < tn.length; i++) {
+        const f = tn.feature(i), name = f.properties.name; if (!name) continue;
+        for (const ln of f.loadGeometry()) for (const l of clipLine(ln.map(p => [p.x, p.y]))) for (let j = 1; j < l.length; j++) {
+          const a = id(x * TE + l[j - 1][0], y * TE + l[j - 1][1]), c = id(x * TE + l[j][0], y * TE + l[j][1]); nm.set(a < c ? a + ':' + c : c + ':' + a, name);
+        }
+      }
+      if (tr) for (let i = 0; i < tr.length; i++) {
+        const f = tr.feature(i); if (f.type !== 2) continue;
+        const tags = tagsOf(f.properties); if (!tags) continue;
+        let part = 0;
+        for (const ln of f.loadGeometry()) for (const l of clipLine(ln.map(p => [p.x, p.y]))) {
+          const ids = []; for (const p of l) { const k = id(x * TE + p[0], y * TE + p[1]); if (ids[ids.length - 1] !== k) ids.push(k); }
+          if (ids.length < 2) continue;
+          const cnt = {}; for (let j = 1; j < ids.length; j++) { const s = nm.get(ids[j - 1] < ids[j] ? ids[j - 1] + ':' + ids[j] : ids[j] + ':' + ids[j - 1]); if (s) cnt[s] = (cnt[s] || 0) + 1; }
+          const best = Object.entries(cnt).sort((p, q) => q[1] - p[1])[0];
+          ways.push({ type: 'way', id: ((x * 16384 + y) * 65536 + i) * 64 + (part++ % 64), nodes: ids, tags: best ? { ...tags, name: best[0] } : tags });
+        }
+      }
+      done++; say('Đang tải đường · {a}/{b}', 0.05 + 0.35 * done / jobs.length, { a: done, b: jobs.length });
+    };
+    let next = 0; const workers = [];
+    for (let k = 0; k < Math.min(6, jobs.length); k++) workers.push((async () => { while (next < jobs.length) await one(jobs[next++]); })());
+    await Promise.all(workers);
+    const usedN = new Set(); for (const w of ways) for (const n of w.nodes) usedN.add(n);
+    const els = [...[...nodes.values()].filter(n => usedN.has(n.id)), ...ways];
+    const majorRe = new RegExp('^(' + MAJOR + ')$');
+    const majorWays = ways.filter(w => majorRe.test(w.tags.highway)); const mn = new Set(); for (const w of majorWays) for (const n of w.nodes) mn.add(n);
+    return { major: { elements: [...[...nodes.values()].filter(n => mn.has(n.id)), ...majorWays] }, minor: { elements: els }, v: 3 };
   }
 
   // ---- planar faces from OSM ways ----
@@ -92,6 +186,30 @@
         for (let y = Math.floor(Math.min(p[1], q[1]) / GS); y <= Math.floor(Math.max(p[1], q[1]) / GS); y++) { const c = x + ':' + y; const l = cellsOf.get(c); if (l) l.push(k); else cellsOf.set(c, [k]); }
     });
     let nid = -1; const tried = new Set();
+    // a lane that stops a metre short of the street it joins (map tiles drop some corner points): join it
+    {
+      const deg = new Map(); for (const sg of segs) { deg.set(sg.a, (deg.get(sg.a) || 0) + 1); deg.set(sg.b, (deg.get(sg.b) || 0) + 1); }
+      const kx = Math.cos((nodes.get(segs[0] ? segs[0].a : 0) || [0, 21])[1] * Math.PI / 180), TOL = 1.6 / 111320;
+      const dist2 = (p, q) => ((p[0] - q[0]) * kx) ** 2 + (p[1] - q[1]) ** 2;
+      const extra = [];
+      for (const [nd, dg] of deg) {
+        if (dg !== 1) continue;
+        const p = nodes.get(nd), cx = Math.floor(p[0] / GS), cy = Math.floor(p[1] / GS);
+        let best = null, bd = TOL * TOL;
+        for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const k of cellsOf.get(x + ':' + y) || []) {
+          const sg = segs[k]; if (sg.a === nd || sg.b === nd) continue;
+          const a = nodes.get(sg.a), b = nodes.get(sg.b), vx = (b[0] - a[0]) * kx, vy = b[1] - a[1], L2 = vx * vx + vy * vy;
+          let u = L2 ? (((p[0] - a[0]) * kx) * vx + (p[1] - a[1]) * vy) / L2 : 0; u = Math.max(0, Math.min(1, u));
+          const q = [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])], d = dist2(p, q);
+          if (d < bd) { bd = d; best = { k, u }; }
+        }
+        if (!best) continue;
+        const sg = segs[best.k];
+        if (best.u < 0.02 || best.u > 0.98) extra.push({ a: nd, b: best.u < 0.5 ? sg.a : sg.b, cut: [] });
+        else { const id = nid--; const a = nodes.get(sg.a), b = nodes.get(sg.b); nodes.set(id, [a[0] + best.u * (b[0] - a[0]), a[1] + best.u * (b[1] - a[1])]); sg.cut.push([best.u, id]); extra.push({ a: nd, b: id, cut: [] }); }
+      }
+      segs.push(...extra);
+    }
     for (const l of cellsOf.values()) for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
       const s1 = segs[l[i]], s2 = segs[l[j]];
       if (s1.a === s2.a || s1.a === s2.b || s1.b === s2.a || s1.b === s2.b) continue;
@@ -281,12 +399,6 @@
 
   // ---- step 1 (slow, done once): download roads, find blocks, then small even pieces ("atoms") ----
   const ATOM_KM = 1.2, ATOM_LEN = 1300, SLIVER_W = 25, SLIVER_LEN = 160;
-  async function roads(geom, say = () => {}) {
-    const bb = bboxStr(T.feature(geom));
-    const major = await root.Geo.overpass(`[out:json][timeout:180];way["highway"~"^(${MAJOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường lớn · {n} MB', 0.1, { n: (n / 1e6).toFixed(1) }));
-    const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường nhỏ · {n} MB', 0.3, { n: (n / 1e6).toFixed(1) }));
-    return { major, minor, v: 2 };
-  }
   function mergeRoads(list) {
     const pick = k => { const seen = new Set(), els = []; for (const r of list) for (const e of r[k].elements) { const id = e.type + e.id; if (!seen.has(id)) { seen.add(id); els.push(e); } } return { elements: els }; };
     return { major: pick('major'), minor: pick('minor') };
@@ -565,5 +677,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { overpass, searchAreas, areaGeometry, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { searchAreas, lookup, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -363,14 +363,15 @@ function hitsHTML() {
   const have = new Set(TS.areas.map(a => String(a.id)));
   const list = TS.hits.filter(h => !have.has(String(h.id)));
   const n = list.filter(h => h.on).length;
-  return `<div class="card">${list.map(h => `<label class="row" style="cursor:pointer"><input type="checkbox" data-hit="${h.id}" ${h.on ? 'checked' : ''} style="width:22px;height:22px"><span class="tx"><b>${esc(h.name)}</b><div class="s">${tt('Cấp {n}', { n: h.level })}</div></span></label>`).join('')}</div>
+  return `<div class="card">${list.map(h => `<label class="row" style="cursor:pointer"><input type="checkbox" data-hit="${h.id}" ${h.on ? 'checked' : ''} style="width:22px;height:22px"><span class="tx"><b>${esc(h.name)}</b>${h.parent ? `<div class="s">${esc(h.parent)}</div>` : ''}</span></label>`).join('')}</div>
+   ${TS.hits.busy ? `<div class="note" style="display:flex;gap:8px;align-items:center"><span class="spin" style="width:18px;height:18px;border-width:2px"></span>${tt('Đang tìm')}…</div>` : ''}
    ${list.length ? `<button class="btn pri" data-act="hitsadd" ${n ? '' : 'disabled style="opacity:.5"'}>${ic('plus')}${tt('Thêm {n} nơi đã chọn', { n })}</button>` : ''}`;
 }
-const stateIcon = a => a.state === 'ready' ? `<span title="${tt('Sẵn sàng')}" style="color:var(--green)">${ic('circle-check')}</span>` : a.state === 'error' ? `<span style="color:var(--red)">${ic('triangle-alert')}</span>` : '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>';
-const stateText = a => ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Chờ tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng', error: 'Không tải được' }[a.state] || '');
+const stateIcon = a => a.state === 'ready' ? `<span title="${tt('Sẵn sàng')}" style="color:var(--green)">${ic('circle-check')}</span>` : a.state === 'error' ? `<span style="color:var(--red)">${ic('triangle-alert')}</span>` : a.state === 'geom-ok' ? `<span style="color:var(--mute)">${ic('clock')}</span>` : '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>';
+const stateText = a => a.state === 'roads' && a.prog ? 'Đang tải đường · {a}/{b}' : a.state === 'error' ? (a.err === 'geom' ? 'Không tải được ranh giới' : 'Không tải được đường phố') : ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Đã dừng tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng' }[a.state] || '');
 function chosenHTML() {
   const b = boundaryGeom(), ready = TS.areas.filter(a => a.state === 'ready').length;
-  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s">${tt(stateText(a))}</div></span><button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
+  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s" id="st-${a.key}">${tt(stateText(a), a.prog || {})}</div></span>${a.state === 'error' || a.state === 'geom-ok' ? `<button class="btn" data-act="aretry" data-i="${i}" style="min-height:40px;font-size:15px">${ic('rotate-ccw')}${tt('Thử lại')}</button>` : ''}<button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
    ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${ic('plus')}${esc(s.name)}</button>`).join('')}<button class="chip" data-act="saddall" style="min-height:40px;background:#7A49C9;color:#fff">${ic('plus')}${tt('Thêm tất cả')}</button></div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}` : '';
   return `${list}
   <div class="grp">${tt('Bước 2 · Tự chia khu vực')}</div>
@@ -403,7 +404,7 @@ function refreshSetup() {
   const m = maps[0]; if (!m || !m.getSource('b')) return;
   const b = boundaryGeom();
   m.getSource('b').setData(b ? T.feature(b) : fc());
-  m.getSource('sg').setData(fc(TS.suggest.map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
+  m.getSource('sg').setData(fc(TS.suggest.filter(s => s.geom).map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
   m.getSource('pts').setData(fc(TS.draw.map(p => T.point(p))));
   m.getSource('terr').setData(TS.results ? fc(TS.results.map((x, i) => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: TC[i % 6], dim: 0 } }))) : fc());
   if (m.getSource('cuts')) m.getSource('cuts').setData(TS.results ? cutsFC(TS.cuts) : fc());
@@ -411,11 +412,11 @@ function refreshSetup() {
 }
 function fitSetup() {
   const m = maps[0]; if (!m) return;
-  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.map(s => s.geom)];
+  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.filter(s => s.geom).map(s => s.geom)];
   if (gs.length) m.fitBounds(bboxOf(gs), { padding: 30, duration: 400 });
 }
 MOUNT.setupTerr = () => {
-  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.map(s => s.geom)];
+  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.filter(s => s.geom).map(s => s.geom)];
   const m = makeMap($('#m'), { bounds: TS.cam ? null : gs.length ? bboxOf(gs) : D.territories.length ? bboxOf(D.territories.map(x => x.geom)) : null, center: TS.cam?.[0] || here(), zoom: TS.cam?.[1] || 12, people: false });
   m.on('moveend', () => { TS.cam = [m.getCenter(), m.getZoom()]; });
   m.on('load', () => {
@@ -439,11 +440,11 @@ MOUNT.setupTerr = () => {
   });
 };
 
-// background loading of chosen areas: outline first, then roads (in the worker), one at a time each
+// background loading of chosen areas: outline (if not known yet), then streets in the worker; neighbours are looked up separately
 const loadQ = []; let loadBusy = false;
-function addArea(id, name, level, sgeom) {
+function addArea(id, name, level, geom, parent) {
   if (TS.areas.some(a => String(a.id) === String(id))) return;
-  const a = { id: String(id), key: 'rel' + id, name, level, geom: sgeom || null, sgeom, state: 'geom' };
+  const a = { id: String(id), key: 'rel' + id, name, level, parent, geom: geom || null, state: 'geom' };
   TS.areas.push(a); TS.suggest = TS.suggest.filter(s => String(s.id) !== String(id));
   loadQ.push(a); pumpLoad(); refreshSetup();
 }
@@ -451,30 +452,39 @@ async function pumpLoad() {
   if (loadBusy) return; loadBusy = true;
   while (loadQ.length) {
     const a = loadQ.shift(); if (!TS.areas.includes(a)) continue;
-    try {
-      // outline and neighbours come back in the same request, so suggestions show as soon as the outline does
-      if (!a.nbDone) {
-        TS.suggestBusy = true; refreshSetup();
-        try {
-          const r = await Geo.neighbours(a.id, a.level);
-          a.nbDone = true;
-          if (!a.geom) a.geom = a.sgeom || r.self;
-          const have = new Set(TS.areas.map(x => String(x.id)));
-          const m = new Map(TS.suggest.map(s => [String(s.id), s]));
-          for (const s of r.list) if (!have.has(String(s.id))) m.set(String(s.id), s);
-          TS.suggest = [...m.values()];
-        } catch (e) {}
-      }
-      if (!a.geom) a.geom = a.sgeom || await Geo.areaGeometry(a.id);
-      a.state = 'roads'; TS.suggestBusy = loadQ.length > 0; refreshSetup(); if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
-      wcall('prefetch', [a.key, a.geom]).then(() => { a.state = 'ready'; refreshSetup(); }).catch(() => { if (a.state === 'roads') a.state = 'geom-ok'; refreshSetup(); });
-    } catch (e) { a.state = 'error'; refreshSetup(); }
+    if (!a.geom) {
+      try { const r = (await Geo.lookup([a.id]))[0]; if (!r) throw new Error('?'); a.geom = r.geom; a.level ||= r.level; a.parent ||= r.parent; }
+      catch (e) { a.state = 'error'; a.err = 'geom'; refreshSetup(); continue; }
+    }
+    if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
+    loadRoads(a);
+    if (!a.nbDone) { nbQ.push(a); pumpNb(); }
   }
-  loadBusy = false; TS.suggestBusy = false; refreshSetup();
+  loadBusy = false;
+}
+function loadRoads(a) {
+  a.state = 'roads'; a.err = null; a.prog = null; refreshSetup();
+  wcall('prefetch', [a.key, a.geom], (m, p, v) => { a.prog = v; const el = $('#st-' + a.key); if (el) el.textContent = t(stateText(a), a.prog || {}); })
+    .then(() => { a.state = 'ready'; refreshSetup(); })
+    .catch(() => { if (a.state === 'roads') { a.state = 'error'; a.err = 'roads'; } refreshSetup(); });
+}
+// suggest areas that touch the chosen ones; names show up one by one, outlines at the end
+const nbQ = []; let nbBusy = false;
+async function pumpNb() {
+  if (nbBusy) return; nbBusy = true; TS.suggestBusy = true; refreshSetup();
+  while (nbQ.length) {
+    const a = nbQ.shift(); if (!TS.areas.includes(a) || a.nbDone) continue;
+    try {
+      await Geo.neighbours(a, s => { if (TS.areas.some(x => x.id === s.id) || TS.suggest.some(x => String(x.id) === s.id)) return; TS.suggest.push(s); refreshSetup(); });
+      a.nbDone = true;
+    } catch (e) {}
+    refreshSetup();
+  }
+  nbBusy = false; TS.suggestBusy = false; refreshSetup();
 }
 function addSuggested(id) {
   const s = TS.suggest.find(x => String(x.id) === String(id)); if (!s) return;
-  addArea(s.id, s.name, s.level, s.geom);
+  addArea(s.id, s.name, s.level, s.geom, s.parent);
 }
 // progress panel: steps, elapsed time and a spinner, so it is clear the app is working
 function progressSheet() {
@@ -612,17 +622,30 @@ const A = {
   asearch: async () => {
     const q = $('#aq').value.trim(); TS.q = q; if (!q) return;
     TS.hits = 'busy'; refreshSetup();
+    // tick one best match for each name typed: the same province as places already chosen, then the one nearest the map wins
+    const done = new Set();
+    const pick = list => {
+      const prov = new Set(TS.areas.map(a => a.parent).filter(Boolean)), pc = {};
+      const mc = maps[0] ? maps[0].getCenter() : null, far = h => { if (!mc || !h.geom) return 0; try { return T.distance(T.centroid(T.feature(h.geom)), [mc.lng, mc.lat]); } catch (e) { return 0; } };
+      for (const h of list) if (h.exact) pc[h.parent] = (pc[h.parent] || 0) + 1;
+      for (const tm of new Set(list.map(h => h.term))) {
+        if (done.has(tm)) continue; done.add(tm);
+        const c = list.filter(h => h.term === tm), ex = c.filter(h => h.exact), pool = (ex.length ? ex : c).slice();
+        pool.sort((x, y) => (prov.has(y.parent) - prov.has(x.parent)) || ((pc[y.parent] || 0) - (pc[x.parent] || 0)) || (far(x) - far(y)) || (y.rank - x.rank));
+        if (pool[0]) pool[0].on = true;
+      }
+      return list;
+    };
     try {
-      const r = await Geo.searchAreas(q);
-      const firstOf = new Set(); // tick the best match for each name typed
-      for (const h of r) { if (h.exact && !firstOf.has(h.term)) { firstOf.add(h.term); h.on = true; } }
-      if (!firstOf.size && r.length) r[0].on = true;
-      TS.hits = r;
+      const r = await Geo.searchAreas(q, part => { const keep = Array.isArray(TS.hits) ? new Map(TS.hits.map(h => [h.id, h.on])) : new Map(); for (const h of part) if (keep.has(h.id)) h.on = keep.get(h.id); TS.hits = pick(part); TS.hits.busy = true; refreshSetup(); });
+      const keep = Array.isArray(TS.hits) ? new Map(TS.hits.map(h => [h.id, h.on])) : new Map(); for (const h of r) if (keep.has(h.id)) h.on = keep.get(h.id);
+      TS.hits = pick(r);
     } catch (x) { TS.hits = 'error'; }
     refreshSetup();
   },
-  hitsadd: () => { const hs = TS.hits.filter(h => h.on); for (const h of hs) addArea(h.id, h.name, h.level); TS.hits = null; TS.q = ''; const q = $('#aq'); if (q) q.value = ''; refreshSetup(); },
+  hitsadd: () => { if (!Array.isArray(TS.hits)) return; const hs = TS.hits.filter(h => h.on); for (const h of hs) addArea(h.id, h.name, h.level, h.geom, h.parent); TS.hits = null; TS.q = ''; const q = $('#aq'); if (q) q.value = ''; refreshSetup(); },
   sadd: (e, el) => addSuggested(el.dataset.id),
+  aretry: (e, el) => { const a = TS.areas[+el.dataset.i]; if (!a) return; if (a.err === 'geom') { a.state = 'geom'; loadQ.push(a); pumpLoad(); } else loadRoads(a); refreshSetup(); },
   saddall: () => { for (const s of [...TS.suggest]) addSuggested(s.id); },
   arm: (e, el) => { const a = TS.areas.splice(+el.dataset.i, 1)[0]; const qi = loadQ.indexOf(a); if (qi >= 0) loadQ.splice(qi, 1); if (!TS.areas.length) TS.suggest = []; refreshSetup(); },
   dundo: () => { TS.draw.pop(); refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length }); },
