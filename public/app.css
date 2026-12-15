@@ -88,3 +88,5 @@ html,body{min-height:100%}
 .center{min-height:80vh;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:24px;max-width:480px;margin:0 auto}
 select.field{appearance:auto}
 @media (min-width:900px){#app{max-width:1100px}.wide{display:grid;grid-template-columns:380px minmax(0,1fr);gap:16px;align-items:start}.wide .bigmap{height:calc(100vh - 100px);position:sticky;top:70px}}
+.spin{width:28px;height:28px;border-radius:50%;border:3px solid var(--fill);border-top-color:var(--blue);animation:spin .9s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}

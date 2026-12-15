@@ -35,6 +35,14 @@
     return f.geometry;
   }
 
+  // ---- neighbouring administrative areas (share a boundary way, same level) ----
+  async function neighbours(relId, level) {
+    const d = await root.Geo.overpass(`[out:json][timeout:90];rel(${relId});way(r)->.w;rel(bw.w)["boundary"="administrative"]["admin_level"="${level}"];out body;>;out skel qt;`);
+    const gj = root.osmtogeojson(d);
+    return gj.features.filter(f => /Polygon/.test(f.geometry.type) && /^relation\//.test(String(f.id)) && String(f.id).split('/')[1] !== String(relId))
+      .map(f => ({ id: String(f.id).split('/')[1], name: (f.properties.tags || f.properties).name || '', level, geom: f.geometry }));
+  }
+
   // ---- planar faces from OSM ways ----
   const MAJOR = 'motorway|trunk|primary|secondary|tertiary';
   const MINOR = 'unclassified|residential|living_street';
@@ -115,7 +123,7 @@
     return out;
   }
 
-  // road length (km) inside a polygon, using a grid of segment midpoints
+  // road length (km) whose midpoint is strictly inside a polygon, using a grid index
   const lenKm = (data) => {
     const nodes = new Map(); for (const e of data.elements) if (e.type === 'node') nodes.set(e.id, [e.lon, e.lat]);
     const G = 0.01, grid = new Map();
@@ -128,59 +136,15 @@
     return (poly) => {
       const b = T.bbox(poly); let L = 0;
       for (let x = Math.floor(b[0] / G); x <= Math.floor(b[2] / G); x++) for (let y = Math.floor(b[1] / G); y <= Math.floor(b[3] / G); y++)
-        for (const m of grid.get(x + ':' + y) || []) if (m[0] >= b[0] && m[0] <= b[2] && m[1] >= b[1] && m[1] <= b[3] && T.booleanPointInPolygon([m[0], m[1]], poly)) L += m[2];
+        for (const m of grid.get(x + ':' + y) || []) if (m[0] >= b[0] && m[0] <= b[2] && m[1] >= b[1] && m[1] <= b[3] && T.booleanPointInPolygon([m[0], m[1]], poly, { ignoreBoundary: true })) L += m[2];
       return L;
     };
   };
+  // workload of a piece = streets around it (each shared by two pieces) + streets inside it, in km
+  const work = (poly, L) => T.length(T.polygonToLine(poly)) / 2 + L(poly);
 
-  // group adjacent cells into territories of about `target` m²
-  function group(cells, target) {
-    const keyOf = p => p[0].toFixed(6) + ',' + p[1].toFixed(6);
-    const edgeOwners = new Map();
-    cells.forEach((c, i) => {
-      c.properties.i = i; c.properties.a = T.area(c); c.properties.ctr = T.centroid(c).geometry.coordinates;
-      for (const ring of c.geometry.coordinates) for (let j = 1; j < ring.length; j++) {
-        const k = [keyOf(ring[j - 1]), keyOf(ring[j])].sort().join('|');
-        if (!edgeOwners.has(k)) edgeOwners.set(k, new Set()); edgeOwners.get(k).add(i);
-      }
-    });
-    const nb = cells.map(() => new Set());
-    for (const s of edgeOwners.values()) if (s.size > 1) for (const a of s) for (const b of s) if (a !== b) nb[a].add(b);
-    const gid = new Array(cells.length).fill(-1); const groups = [];
-    const orderIdx = cells.map((c, i) => i).sort((a, b) => cells[b].properties.ctr[1] - cells[a].properties.ctr[1] || cells[a].properties.ctr[0] - cells[b].properties.ctr[0]);
-    for (const s of orderIdx) {
-      if (gid[s] >= 0) continue;
-      const g = { cells: [s], area: cells[s].properties.a }; gid[s] = groups.length; groups.push(g);
-      const front = [...nb[s]];
-      while (g.area < target && front.length) {
-        // nearest free neighbour to the seed
-        front.sort((a, b) => T.distance(cells[s].properties.ctr, cells[a].properties.ctr) - T.distance(cells[s].properties.ctr, cells[b].properties.ctr));
-        const n = front.shift(); if (gid[n] >= 0) continue;
-        if (g.area + cells[n].properties.a > target * 1.6) continue;
-        gid[n] = gid[s]; g.cells.push(n); g.area += cells[n].properties.a;
-        for (const m of nb[n]) if (gid[m] < 0) front.push(m);
-      }
-    }
-    // fold tiny groups into a neighbouring group
-    for (let gi = 0; gi < groups.length; gi++) {
-      const g = groups[gi]; if (g.dead || g.area >= target * 0.35) continue;
-      let best = -1, ba = Infinity;
-      for (const c of g.cells) for (const n of nb[c]) { const h = gid[n]; if (h !== gi && !groups[h].dead && groups[h].area < ba) { best = h; ba = groups[h].area; } }
-      if (best < 0) continue;
-      for (const c of g.cells) gid[c] = best;
-      groups[best].cells.push(...g.cells); groups[best].area += g.area; g.dead = true;
-    }
-    return groups.filter(g => !g.dead).map(g => {
-      const fs = g.cells.map(i => cells[i]);
-      let u = fs[0];
-      try { if (fs.length > 1) u = T.union(T.featureCollection(fs)); } catch (e) { u = T.combine(T.featureCollection(fs)).features[0]; }
-      const names = {}; for (const f of fs) for (const [k, v] of Object.entries(f.properties.names || {})) names[k] = (names[k] || 0) + v;
-      return { geom: u.geometry, names };
-    });
-  }
-
-  // Main entry: boundary (GeoJSON Polygon/MultiPolygon geometry) → territories [{num,name,geom}]
-  async function build(boundary, say = () => {}, size = 1) {
+  // ---- step 1 (slow, done once): download roads, find blocks and cells, weigh them ----
+  async function prepare(boundary, say = () => {}) {
     const area = T.feature(boundary);
     const bb = bboxStr(area);
     say('Đang tải đường lớn', 0.05);
@@ -190,65 +154,125 @@
     say('Có {n} ô lớn. Đang tải đường nhỏ', 0.3, { n: supers.length });
     const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường nhỏ · {n} MB', 0.4, { n: (n / 1e6).toFixed(1) }));
     const L = lenKm(minor);
-    const minorFaces = graphFaces(minor, area);
-    // index minor faces by centroid for quick lookup per super block
-    const mf = minorFaces.map(f => ({ f, c: T.centroid(f).geometry.coordinates }));
+    const mf = graphFaces(minor, area).map(f => ({ f, c: T.centroid(f).geometry.coordinates }));
     const out = [];
     for (let i = 0; i < supers.length; i++) {
-      say('Đang chia ô {a} trên {b}', 0.5 + 0.45 * i / supers.length, { a: i + 1, b: supers.length });
-      if (i % 5 === 0) await new Promise(r => setTimeout(r));
-      const sb = supers[i], km2 = T.area(sb) / 1e6;
-      const dens = L(sb) / Math.max(km2, 0.01);            // km of road per km²
-      const target = size * Math.min(8, Math.max(0.15, 100 / Math.max(dens, 2) ** 2)) * 1e6; // dense town → small, countryside → large
-      if (km2 * 1e6 <= target * 1.5) { out.push({ geom: sb.geometry, names: sb.properties.names || {}, target }); continue; }
-      const b = T.bbox(sb);
-      const inside = mf.filter(o => o.c[0] >= b[0] && o.c[0] <= b[2] && o.c[1] >= b[1] && o.c[1] <= b[3] && T.booleanPointInPolygon(o.c, sb)).map(o => o.f);
-      const cells = inside.length ? clipCells(inside, sb) : [sb];
-      for (const g of group(cells, target)) out.push({ ...g, target });
+      say('Đang chia ô {a} trên {b}', 0.5 + 0.48 * i / supers.length, { a: i + 1, b: supers.length });
+      if (i % 3 === 0) await new Promise(r => setTimeout(r));
+      const sb = supers[i], w = work(sb, L);
+      const s = { geom: sb.geometry, names: sb.properties.names || {}, w, cells: null };
+      if (w > SIZES.small * 1.5) {
+        const b = T.bbox(sb);
+        const inside = mf.filter(o => o.c[0] >= b[0] && o.c[0] <= b[2] && o.c[1] >= b[1] && o.c[1] <= b[3] && T.booleanPointInPolygon(o.c, sb)).map(o => o.f);
+        const cells = inside.length ? clipCells(inside, sb) : [];
+        if (cells.length > 1) s.cells = cells.map(c => ({ geom: c.geometry, names: c.properties.names || {}, w: work(c, L) }));
+      }
+      out.push(s);
     }
-    say('Đang gộp các mảnh nhỏ', 0.96);
-    return number(absorbSmall(out));
+    return { supers: out, km: out.reduce((a, s) => a + s.w, 0) };
   }
 
-  // merge pieces smaller than minArea m² into the touching neighbour with the smallest area
-  function absorbSmall(list) {
-    const it = list.map(t => ({ ...t, f: T.feature(t.geom), a: T.area(T.feature(t.geom)), b: T.bbox(T.feature(t.geom)) }));
+  // ---- step 2 (fast, repeatable): group into territories of about `target` km of streets ----
+  const SIZES = { small: 3, medium: 6, large: 12 };
+  function divide(prep, size = 'medium') {
+    const target = SIZES[size] || SIZES.medium;
+    const pieces = [];
+    for (const s of prep.supers) {
+      if (!s.cells || s.w <= target * 1.5) { pieces.push({ geom: s.geom, names: { ...s.names }, w: s.w }); continue; }
+      for (const g of group(s.cells, target)) pieces.push(g);
+    }
+    return number(absorbSmall(explode(pieces), target));
+  }
+  // a territory must be one piece: split any multi-part result into separate pieces
+  function explode(list) {
+    const out = [];
+    for (const t of list) {
+      if (t.geom.type !== 'MultiPolygon') { out.push(t); continue; }
+      const parts = t.geom.coordinates.map(c => ({ type: 'Polygon', coordinates: c }));
+      const total = parts.reduce((a, g) => a + T.area(T.feature(g)), 0) || 1;
+      for (const g of parts) out.push({ geom: g, names: { ...t.names }, w: t.w * T.area(T.feature(g)) / total });
+    }
+    return out;
+  }
+  const unionPoly = (a, b) => {
+    let u = null;
+    try { u = T.union(T.featureCollection([T.feature(a), T.feature(b)])); } catch (e) { return null; }
+    return u && u.geometry.type === 'Polygon' ? u.geometry : null; // must share an edge, not just a corner
+  };
+
+  // grow groups of adjacent cells (sharing an edge) until each holds about `target` km
+  function group(cells, target) {
+    const keyOf = p => p[0].toFixed(6) + ',' + p[1].toFixed(6);
+    const edgeOwners = new Map();
+    const C = cells.map((c, i) => ({ ...c, i, ctr: T.centroid(T.feature(c.geom)).geometry.coordinates }));
+    C.forEach(c => {
+      for (const ring of c.geom.coordinates) for (let j = 1; j < ring.length; j++) {
+        const k = [keyOf(ring[j - 1]), keyOf(ring[j])].sort().join('|');
+        (edgeOwners.get(k) || edgeOwners.set(k, new Set()).get(k)).add(c.i);
+      }
+    });
+    const nb = C.map(() => new Set());
+    for (const s of edgeOwners.values()) if (s.size > 1) for (const a of s) for (const b of s) if (a !== b) nb[a].add(b);
+    const gid = new Array(C.length).fill(-1), groups = [];
+    const order = C.map(c => c.i).sort((a, b) => C[b].ctr[1] - C[a].ctr[1] || C[a].ctr[0] - C[b].ctr[0]);
+    for (const s of order) {
+      if (gid[s] >= 0) continue;
+      const g = { cells: [s], w: C[s].w }; gid[s] = groups.length; groups.push(g);
+      const front = [...nb[s]];
+      while (g.w < target && front.length) {
+        front.sort((a, b) => T.distance(C[s].ctr, C[a].ctr) - T.distance(C[s].ctr, C[b].ctr));
+        const n = front.shift(); if (gid[n] >= 0) continue;
+        if (g.w + C[n].w > target * 1.5) continue;
+        gid[n] = gid[s]; g.cells.push(n); g.w += C[n].w;
+        for (const m of nb[n]) if (gid[m] < 0) front.push(m);
+      }
+    }
+    return groups.map(g => {
+      const fs = g.cells.map(i => T.feature(C[i].geom));
+      let u = fs[0];
+      try { if (fs.length > 1) u = T.union(T.featureCollection(fs)); } catch (e) { u = T.combine(T.featureCollection(fs)).features[0]; }
+      const names = {}; for (const i of g.cells) for (const [k, v] of Object.entries(C[i].names || {})) names[k] = (names[k] || 0) + v;
+      return { geom: u.geometry, names, w: g.w };
+    });
+  }
+
+  // merge pieces holding less than half the target into the lightest touching neighbour (edge contact only)
+  function absorbSmall(list, target) {
+    const it = list.map(t => ({ ...t, b: T.bbox(T.feature(t.geom)) }));
     const near = (x, y) => !(x.b[2] < y.b[0] || y.b[2] < x.b[0] || x.b[3] < y.b[1] || y.b[3] < x.b[1]);
-    const small = s => s.a < Math.max(40000, (s.target || 0) * 0.6);
     for (let pass = 0; pass < 12; pass++) {
       let changed = false;
-      it.sort((a, b) => a.a - b.a);
+      it.sort((a, b) => a.w - b.w);
       for (const s of it) {
-        if (s.dead || !small(s)) continue;
-        const cand = it.filter(o => o !== s && !o.dead && near(s, o) && T.booleanIntersects(s.f, o.f)).sort((a, b) => a.a - b.a);
-        if (!cand.length) continue;
-        const o = cand[0];
-        if (s.a >= 40000 && o.a + s.a > Math.max(o.target || 0, s.target || 0) * 1.8) continue;
-        let u = null;
-        try { u = T.union(T.featureCollection([o.f, s.f])); } catch (e) {}
-        if (!u) continue;
-        o.f = T.feature(u.geometry); o.geom = u.geometry; o.a += s.a; o.b = T.bbox(o.f); o.target = Math.max(o.target || 0, s.target || 0);
-        for (const [k, v] of Object.entries(s.names || {})) o.names[k] = (o.names[k] || 0) + v;
-        s.dead = true; changed = true;
+        if (s.dead || s.w >= target * 0.5) continue;
+        const cand = it.filter(o => o !== s && !o.dead && near(s, o)).sort((a, b) => a.w - b.w);
+        for (const o of cand) {
+          if (o.w + s.w > target * 1.8 && s.w > target * 0.25) continue;
+          const g = unionPoly(o.geom, s.geom); if (!g) continue;
+          o.geom = g; o.w += s.w; o.b = T.bbox(T.feature(g));
+          for (const [k, v] of Object.entries(s.names || {})) o.names[k] = (o.names[k] || 0) + v;
+          s.dead = true; changed = true; break;
+        }
       }
       if (!changed) break;
     }
-    return it.filter(t => !t.dead).map(t => ({ geom: t.geom, names: t.names || {} }));
+    return it.filter(t => !t.dead);
   }
 
   function number(list) {
     const rows = list.map(t => ({ ...t, c: T.centroid(T.feature(t.geom)).geometry.coordinates }));
-    const band = 0.012; // about 1.3 km rows, numbered north to south, west to east
+    const band = 0.012;
     const maxLat = Math.max(...rows.map(r => r.c[1]));
     rows.sort((a, b) => Math.floor((maxLat - a.c[1]) / band) - Math.floor((maxLat - b.c[1]) / band) || a.c[0] - b.c[0]);
-    const w = String(rows.length).length < 2 ? 2 : String(rows.length).length;
+    const w = Math.max(2, String(rows.length).length);
     return rows.map((r, i) => ({
       num: String(i + 1).padStart(w, '0'),
       name: Object.entries(r.names || {}).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]).join(' – '),
+      km: +r.w.toFixed(1),
       geom: simplify(r.geom),
     }));
   }
-  const simplify = g => { try { return T.truncate(T.feature(g), { precision: 6 }).geometry; } catch (e) { return g; } }; // no simplify: neighbours must keep identical edges
+  const simplify = g => { try { return T.truncate(T.feature(g), { precision: 6 }).geometry; } catch (e) { return g; } }; // no simplify: neighbours keep identical edges
 
   // ---- edits ----
   function split(geom, line) { // line: [[lng,lat],...] tapped along the new boundary
@@ -269,7 +293,6 @@
     const u = T.union(T.featureCollection([T.feature(g1), T.feature(g2)]));
     return u ? simplify(u.geometry) : null;
   }
-  function boundaryNames(geom, majorData) { return ''; }
 
-  root.Geo = { overpass, searchAreas, areaGeometry, build, split, merge, graphFaces, clipCells, group, number };
-})(typeof window !== 'undefined' ? window : globalThis);
+  root.Geo = { overpass, searchAreas, areaGeometry, neighbours, prepare, divide, SIZES, split, merge, graphFaces, clipCells, group };
+})(typeof self !== 'undefined' ? self : globalThis);
