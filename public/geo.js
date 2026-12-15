@@ -7,7 +7,12 @@
     let last;
     for (const url of OVERPASS) {
       try {
-        const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+        let r;
+        for (let k = 0; k < 4; k++) { // the free server says "busy" (429/504) when asked too often: wait and retry
+          r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+          if (r.status !== 429 && r.status !== 504) break;
+          await new Promise(ok => setTimeout(ok, 4000 * (k + 1)));
+        }
         if (!r.ok) throw new Error('Overpass ' + r.status);
         if (!onBytes || !r.body) return await r.json();
         const rd = r.body.getReader(); const parts = []; let n = 0;
@@ -20,12 +25,17 @@
   }
 
   // ---- search administrative areas (xã, phường, quận, huyện) by name ----
-  async function searchAreas(name) {
-    const n = name.replace(/["\\]/g, '');
-    const q = `[out:json][timeout:60];area["ISO3166-1"="VN"][admin_level=2]->.vn;rel(area.vn)["boundary"="administrative"]["name"~"${n}",i];out tags 30;`;
-    const d = await overpass(q);
-    return d.elements.map(e => ({ id: e.id, name: e.tags.name, level: +e.tags.admin_level || 0, parent: e.tags['is_in'] || e.tags['addr:province'] || '' }))
-      .sort((a, b) => a.level - b.level);
+  async function searchAreas(text) {
+    const terms = text.split(/[,;\n]+/).map(x => x.trim().replace(/["\\|()]/g, '')).filter(Boolean).slice(0, 15);
+    if (!terms.length) return [];
+    const q = `[out:json][timeout:60];area["ISO3166-1"="VN"][admin_level=2]->.vn;rel(area.vn)["boundary"="administrative"]["name"~"${terms.join('|')}",i];out tags 80;`;
+    const d = await root.Geo.overpass(q);
+    const norm = x => x.toLowerCase().normalize('NFC');
+    return d.elements.map(e => {
+      const name = e.tags.name || '';
+      const term = terms.find(t => norm(name).includes(norm(t))) || '';
+      return { id: e.id, name, level: +e.tags.admin_level || 0, term, exact: norm(name).replace(/^(phường|xã|quận|huyện|thị xã|thành phố)\s+/, '') === norm(term) };
+    }).sort((a, b) => terms.indexOf(a.term) - terms.indexOf(b.term) || b.exact - a.exact || b.level - a.level);
   }
   async function areaGeometry(relId) {
     const d = await overpass(`[out:json][timeout:90];rel(${relId});out body;>;out skel qt;`);
@@ -144,20 +154,28 @@
   const work = (poly, L) => T.length(T.polygonToLine(poly)) / 2 + L(poly);
 
   // ---- step 1 (slow, done once): download roads, find blocks and cells, weigh them ----
-  async function prepare(boundary, say = () => {}) {
-    const area = T.feature(boundary);
-    const bb = bboxStr(area);
-    say('Đang tải đường lớn', 0.05);
+  // download the roads of one area (two queries); used per ward so work can start early
+  async function roads(geom, say = () => {}) {
+    const bb = bboxStr(T.feature(geom));
     const major = await root.Geo.overpass(`[out:json][timeout:180];way["highway"~"^(${MAJOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường lớn · {n} MB', 0.1, { n: (n / 1e6).toFixed(1) }));
-    say('Đang tìm các ô giữa đường lớn', 0.2);
+    const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường nhỏ · {n} MB', 0.3, { n: (n / 1e6).toFixed(1) }));
+    return { major, minor };
+  }
+  function mergeRoads(list) {
+    const pick = k => { const seen = new Set(), els = []; for (const r of list) for (const e of r[k].elements) { const id = e.type + e.id; if (!seen.has(id)) { seen.add(id); els.push(e); } } return { elements: els }; };
+    return { major: pick('major'), minor: pick('minor') };
+  }
+
+  async function prepare(boundary, say = () => {}, data = null) {
+    const area = T.feature(boundary);
+    const { major, minor } = data || await roads(boundary, say);
+    say('Đang tìm các ô giữa đường lớn', 0.45);
     const supers = clipCells(graphFaces(major, area), area);
-    say('Có {n} ô lớn. Đang tải đường nhỏ', 0.3, { n: supers.length });
-    const minor = await root.Geo.overpass(`[out:json][timeout:240];way["highway"~"^(${MAJOR}|${MINOR})$"](${bb});out body;>;out skel qt;`, n => say('Đang tải đường nhỏ · {n} MB', 0.4, { n: (n / 1e6).toFixed(1) }));
     const L = lenKm(minor);
     const mf = graphFaces(minor, area).map(f => ({ f, c: T.centroid(f).geometry.coordinates }));
     const out = [];
     for (let i = 0; i < supers.length; i++) {
-      say('Đang chia ô {a} trên {b}', 0.5 + 0.48 * i / supers.length, { a: i + 1, b: supers.length });
+      say('Đang chia ô {a} trên {b}', 0.5 + 0.45 * i / supers.length, { a: i + 1, b: supers.length });
       if (i % 3 === 0) await new Promise(r => setTimeout(r));
       const sb = supers[i], w = work(sb, L);
       const s = { geom: sb.geometry, names: sb.properties.names || {}, w, cells: null };
@@ -174,14 +192,22 @@
 
   // ---- step 2 (fast, repeatable): group into territories of about `target` km of streets ----
   const SIZES = { small: 3, medium: 6, large: 12 };
+  // size: 'small' | 'medium' | 'large', or a function (point) => size, so each ward can have its own size
   function divide(prep, size = 'medium') {
-    const target = SIZES[size] || SIZES.medium;
+    const tgt = typeof size === 'function' ? s => SIZES[size(T.centroid(T.feature(s.geom)).geometry.coordinates)] || SIZES.medium : () => SIZES[size] || SIZES.medium;
     const pieces = [];
     for (const s of prep.supers) {
-      if (!s.cells || s.w <= target * 1.5) { pieces.push({ geom: s.geom, names: { ...s.names }, w: s.w }); continue; }
-      for (const g of group(s.cells, target)) pieces.push(g);
+      const target = tgt(s);
+      if (!s.cells || s.w <= target * 1.5) { pieces.push({ geom: s.geom, names: { ...s.names }, w: s.w, target }); continue; }
+      for (const g of group(s.cells, target)) pieces.push({ ...g, target });
     }
-    return number(absorbSmall(explode(pieces), target));
+    return number(absorbSmall(explode(pieces)));
+  }
+  // streets per km² inside a polygon, from the prepared blocks: used to suggest a size
+  function density(prep, geom) {
+    const f = T.feature(geom); let w = 0;
+    for (const s of prep.supers) if (T.booleanPointInPolygon(T.centroid(T.feature(s.geom)), f)) w += s.w;
+    return w / Math.max(T.area(f) / 1e6, 0.01);
   }
   // a territory must be one piece: split any multi-part result into separate pieces
   function explode(list) {
@@ -190,7 +216,7 @@
       if (t.geom.type !== 'MultiPolygon') { out.push(t); continue; }
       const parts = t.geom.coordinates.map(c => ({ type: 'Polygon', coordinates: c }));
       const total = parts.reduce((a, g) => a + T.area(T.feature(g)), 0) || 1;
-      for (const g of parts) out.push({ geom: g, names: { ...t.names }, w: t.w * T.area(T.feature(g)) / total });
+      for (const g of parts) out.push({ geom: g, names: { ...t.names }, w: t.w * T.area(T.feature(g)) / total, target: t.target });
     }
     return out;
   }
@@ -237,17 +263,17 @@
   }
 
   // merge pieces holding less than half the target into the lightest touching neighbour (edge contact only)
-  function absorbSmall(list, target) {
+  function absorbSmall(list) {
     const it = list.map(t => ({ ...t, b: T.bbox(T.feature(t.geom)) }));
     const near = (x, y) => !(x.b[2] < y.b[0] || y.b[2] < x.b[0] || x.b[3] < y.b[1] || y.b[3] < x.b[1]);
     for (let pass = 0; pass < 12; pass++) {
       let changed = false;
       it.sort((a, b) => a.w - b.w);
       for (const s of it) {
-        if (s.dead || s.w >= target * 0.5) continue;
+        if (s.dead || s.w >= s.target * 0.5) continue;
         const cand = it.filter(o => o !== s && !o.dead && near(s, o)).sort((a, b) => a.w - b.w);
         for (const o of cand) {
-          if (o.w + s.w > target * 1.8 && s.w > target * 0.25) continue;
+          if (o.w + s.w > o.target * 1.8 && s.w > s.target * 0.25) continue;
           const g = unionPoly(o.geom, s.geom); if (!g) continue;
           o.geom = g; o.w += s.w; o.b = T.bbox(T.feature(g));
           for (const [k, v] of Object.entries(s.names || {})) o.names[k] = (o.names[k] || 0) + v;
@@ -294,5 +320,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { overpass, searchAreas, areaGeometry, neighbours, prepare, divide, SIZES, split, merge, graphFaces, clipCells, group };
+  root.Geo = { overpass, searchAreas, areaGeometry, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells, group };
 })(typeof self !== 'undefined' ? self : globalThis);

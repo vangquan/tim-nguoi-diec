@@ -303,7 +303,8 @@ V.admin = () => {
 };
 
 // ----- territory setup: boundary → auto split -----
-// Heavy work runs in a Web Worker; the downloaded roads are kept, so changing size takes a second.
+// Heavy work runs in a Web Worker. Each ward starts loading (outline, then roads) the moment it is chosen,
+// so the person can keep searching and choosing while the app works; the screen is updated in place.
 let W = null, wSeq = 0; const wJobs = {};
 function worker() {
   if (W) return W;
@@ -312,87 +313,152 @@ function worker() {
   return W;
 }
 const wcall = (fn, args, say = () => {}) => new Promise((ok, no) => { const id = ++wSeq; wJobs[id] = { ok, no, say }; worker().postMessage({ id, fn, args }); });
-function wcancel() { if (W) W.terminate(); W = null; for (const k in wJobs) { wJobs[k].no(new Error(t('Đã dừng'))); delete wJobs[k]; } }
+function wcancel() { if (W) W.terminate(); W = null; for (const k in wJobs) { wJobs[k].no(new Error(t('Đã dừng'))); delete wJobs[k]; } for (const a of TS?.areas || []) if (a.state === 'roads') a.state = 'geom-ok'; }
 
 let TS = null;
 const SIZE_LABEL = { small: 'Nhỏ', medium: 'Vừa', large: 'Lớn' };
-const SIZE_KM = { small: 3, medium: 6, large: 12 };
+const SIZES3 = ['small', 'medium', 'large'];
+const fc = (f = []) => ({ type: 'FeatureCollection', features: f });
+const tsInit = () => { TS ||= { areas: [], draw: [], mode: 'search', results: null, sizes: {}, suggestSize: {}, suggest: [], hits: null, q: '' }; };
+const onSetup = () => stack[stack.length - 1][0] === 'setupTerr';
+const readyAreas = () => TS.areas.filter(a => a.geom);
+
 V.setupTerr = () => {
-  TS ||= { areas: [], draw: [], mode: 'search', results: null, size: 'medium', suggest: [] };
-  const b = boundaryGeom(), R = TS.results && TS.results[TS.size];
-  const kmTot = R ? R.reduce((a, x) => a + (x.km || 0), 0) : 0;
-  return `${bar(t('Ranh giới và khu vực'))}<div class="pad wide"><div style="display:flex;flex-direction:column;gap:10px">
-  ${R ? `<div class="grp" style="margin-top:0">${tt('Cỡ khu vực')}</div>
-   <div class="seg">${['small', 'medium', 'large'].map(s => `<button data-act="tsize" data-v="${s}" aria-pressed="${TS.size === s}" style="flex-direction:column;gap:0;line-height:1.2;padding:6px 0"><span>${tt(SIZE_LABEL[s])}</span><span style="font-size:13px;font-weight:500;color:var(--mute)">${tt('{n} khu vực', { n: TS.results[s].length })}</span></button>`).join('')}</div>
-   <div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực có khoảng {k} km đường phố để đi. Nơi đông nhà khu vực nhỏ, nơi thưa nhà khu vực rộng, nhưng công sức đi gần bằng nhau.', { k: SIZE_KM[TS.size] })}</div><div class="note" style="margin-top:6px">${tt('Tổng cộng khoảng {k} km đường.', { k: Math.round(kmTot) })} ${TS.cachedAt ? tt('Dùng dữ liệu đường đã tải ngày {d}.', { d: new Date(TS.cachedAt).toLocaleDateString() }) : ''}</div></div>
-   <button class="btn pri" data-act="tsave">${ic('check')}${tt('Lưu {n} khu vực', { n: R.length })}</button>
-   <div class="grid2"><button class="btn" data-act="tredo">${ic('pen-line')}${tt('Sửa ranh giới')}</button><button class="btn" data-act="tbuild" data-fresh="1">${ic('rotate-ccw')}${tt('Tải lại dữ liệu đường')}</button></div>
-   ${D.territories.length ? `<div class="note">${tt('Lưu sẽ thay toàn bộ {n} khu vực hiện có. Người đã lưu được tự xếp lại vào khu vực mới.', { n: D.territories.length })}</div>` : ''}` : `
-  <div class="grp" style="margin-top:0">${tt('Bước 1 · Ranh giới hội thánh')}</div>
-  <div class="seg"><button data-act="tmode" data-v="search" aria-pressed="${TS.mode === 'search'}">${ic('search')}${tt('Chọn xã, phường')}</button><button data-act="tmode" data-v="draw" aria-pressed="${TS.mode === 'draw'}">${ic('pen-line')}${tt('Vẽ bằng tay')}</button></div>
-  ${TS.mode === 'search' ? `<div style="display:flex;gap:8px"><input class="field" id="aq" placeholder="${tt('Ví dụ: Hà Đông, Chương Mỹ')}" autocomplete="off"><button class="btn pri" data-act="asearch" style="min-width:64px" aria-label="${tt('Tìm')}">${ic('search')}</button></div><div id="ares"></div>
-   <div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn')}</div><div class="card">${TS.areas.map((a, i) => `<div class="row"><span class="av" style="width:14px;height:14px;background:#0A60D0"></span><span class="tx"><b>${esc(a.name)}</b></span><button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
-   ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${ic('plus')}${esc(s.name)}</button>`).join('')}</div><div class="note">${tt('Các nơi lân cận có viền tím đứt trên bản đồ. Bấm vào bản đồ cũng được.')}</div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}`
-   : `<div class="card pad" style="font-size:15px">${tt('Bấm lần lượt các điểm quanh ranh giới trên bản đồ. Ranh giới sẽ tự khép lại.')}</div><div class="grid2"><button class="btn" data-act="dundo">${ic('undo-2')}${tt('Bỏ điểm cuối')}</button><button class="btn" data-act="dclear">${ic('x')}${tt('Xóa hết')}</button></div><div class="note" id="dcount">${tt('{n} điểm', { n: TS.draw.length })}</div>`}
-  <div class="grp">${tt('Bước 2 · Tự chia khu vực')}</div>
-  <button class="btn pri" data-act="tbuild" ${b ? '' : 'disabled style="opacity:.5"'}>${ic('wand-sparkles')}${tt('Tự chia theo đường phố')}</button>
-  <div class="note">${tt('App chia sẵn cả 3 cỡ Nhỏ, Vừa, Lớn để anh so sánh. Vùng rộng nên làm trên máy tính hoặc iPad; có thể mất vài phút.')}</div>`}
+  tsInit();
+  return `${bar(t('Ranh giới và khu vực'))}<div class="pad wide"><div style="display:flex;flex-direction:column;gap:10px">${TS.results ? `<div id="ts-res">${resultsHTML()}</div>` : `
+   <div class="grp" style="margin-top:0">${tt('Bước 1 · Ranh giới hội thánh')}</div>
+   <div class="seg"><button data-act="tmode" data-v="search" aria-pressed="${TS.mode === 'search'}">${ic('search')}${tt('Chọn xã, phường')}</button><button data-act="tmode" data-v="draw" aria-pressed="${TS.mode === 'draw'}">${ic('pen-line')}${tt('Vẽ bằng tay')}</button></div>
+   ${TS.mode === 'search' ? `<div style="display:flex;gap:8px"><input class="field" id="aq" value="${esc(TS.q)}" placeholder="${tt('Ví dụ: Hà Đông, Chương Mỹ, Thanh Oai')}" autocomplete="off"><button class="btn pri" data-act="asearch" style="min-width:64px" aria-label="${tt('Tìm')}">${ic('search')}</button></div>
+    <div class="note">${tt('Gõ một hoặc nhiều tên, cách nhau bằng dấu phẩy.')}</div><div id="ts-hits">${hitsHTML()}</div>`
+    : `<div class="card pad" style="font-size:15px">${tt('Bấm lần lượt các điểm quanh ranh giới trên bản đồ. Ranh giới sẽ tự khép lại.')}</div><div class="grid2"><button class="btn" data-act="dundo">${ic('undo-2')}${tt('Bỏ điểm cuối')}</button><button class="btn" data-act="dclear">${ic('x')}${tt('Xóa hết')}</button></div><div class="note" id="dcount">${tt('{n} điểm', { n: TS.draw.length })}</div>`}
+   <div id="ts-chosen">${chosenHTML()}</div>`}
   </div><div id="m" class="bigmap" style="margin-top:12px"></div></div>`;
 };
+function hitsHTML() {
+  if (!TS.hits) return '';
+  if (TS.hits === 'busy') return `<div class="note">${tt('Đang tìm')}…</div>`;
+  if (TS.hits === 'error') return `<div class="note">${tt('Không tải được. Kiểm tra mạng rồi thử lại.')}</div>`;
+  if (!TS.hits.length) return `<div class="card"><div class="row s">${tt('Không tìm thấy.')}</div></div>`;
+  const have = new Set(TS.areas.map(a => String(a.id)));
+  const list = TS.hits.filter(h => !have.has(String(h.id)));
+  const n = list.filter(h => h.on).length;
+  return `<div class="card">${list.map(h => `<label class="row" style="cursor:pointer"><input type="checkbox" data-hit="${h.id}" ${h.on ? 'checked' : ''} style="width:22px;height:22px"><span class="tx"><b>${esc(h.name)}</b><div class="s">${tt('Cấp {n}', { n: h.level })}</div></span></label>`).join('')}</div>
+   ${list.length ? `<button class="btn pri" data-act="hitsadd" ${n ? '' : 'disabled style="opacity:.5"'}>${ic('plus')}${tt('Thêm {n} nơi đã chọn', { n })}</button>` : ''}`;
+}
+const stateIcon = a => a.state === 'ready' ? `<span title="${tt('Sẵn sàng')}" style="color:var(--green)">${ic('circle-check')}</span>` : a.state === 'error' ? `<span style="color:var(--red)">${ic('triangle-alert')}</span>` : '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>';
+const stateText = a => ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Chờ tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng', error: 'Không tải được' }[a.state] || '');
+function chosenHTML() {
+  const b = boundaryGeom(), ready = TS.areas.filter(a => a.state === 'ready').length;
+  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s">${tt(stateText(a))}</div></span><button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
+   ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${ic('plus')}${esc(s.name)}</button>`).join('')}<button class="chip" data-act="saddall" style="min-height:40px;background:#7A49C9;color:#fff">${ic('plus')}${tt('Thêm tất cả')}</button></div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}` : '';
+  return `${list}
+  <div class="grp">${tt('Bước 2 · Tự chia khu vực')}</div>
+  <button class="btn pri" data-act="tbuild" ${b ? '' : 'disabled style="opacity:.5"'}>${ic('wand-sparkles')}${tt('Tự chia theo đường phố')}</button>
+  <div class="note">${TS.mode === 'search' && TS.areas.length ? tt('Đường phố của {a} trên {b} nơi đã tải xong. Bấm Tự chia lúc nào cũng được; app sẽ tải nốt phần còn thiếu.', { a: ready, b: TS.areas.length }) + ' ' : ''}${tt('Vùng rộng nên làm trên máy tính hoặc iPad.')}</div>`;
+}
+function resultsHTML() {
+  const R = TS.results, kmTot = R.reduce((a, x) => a + (x.km || 0), 0);
+  const list = TS.mode === 'draw' ? [{ key: 'draw', name: t('Vùng tự vẽ') }] : readyAreas();
+  return `<div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực có số km đường phố gần bằng nhau: Nhỏ khoảng 3 km, Vừa khoảng 6 km, Lớn khoảng 12 km. Trong cùng một phường, chỗ đông nhà tự có khu vực nhỏ hơn chỗ thưa nhà.')}</div><div class="note" style="margin-top:6px">${tt('Tổng cộng khoảng {k} km đường.', { k: Math.round(kmTot) })}${TS.cachedAt ? ' ' + tt('Dùng dữ liệu đường đã tải ngày {d}.', { d: new Date(TS.cachedAt).toLocaleDateString() }) : ''}</div></div>
+  <div class="grp" style="margin-bottom:0">${tt('Cỡ khu vực cho từng nơi')}</div><div class="note" style="margin:0 4px">${tt('App đã gợi ý theo mật độ đường phố. Đổi cỡ là thấy ngay trên bản đồ.')}</div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="note">${tt('Đặt tất cả')}:</span>${SIZES3.map(s => `<button class="btn" data-act="psizeall" data-v="${s}" style="min-height:40px;font-size:15px;padding:6px 14px">${tt(SIZE_LABEL[s])}</button>`).join('')}${TS.dividing ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ''}</div>
+  <div class="card">${list.map(a => `<div class="row" style="flex-wrap:wrap;gap:8px"><span class="tx"><b>${esc(a.name)}</b>${TS.suggestSize[a.key] ? `<div class="s">${tt('Gợi ý: {n}', { n: t(SIZE_LABEL[TS.suggestSize[a.key]]) })}</div>` : ''}</span><div class="seg" style="width:100%">${SIZES3.map(s => `<button data-act="psize" data-k="${a.key}" data-v="${s}" aria-pressed="${(TS.sizes[a.key] || 'medium') === s}" style="min-height:40px">${tt(SIZE_LABEL[s])}</button>`).join('')}</div></div>`).join('')}</div>
+  <button class="btn pri" data-act="tsave">${ic('check')}${tt('Lưu {n} khu vực', { n: R.length })}</button>
+  <div class="grid2"><button class="btn" data-act="tredo">${ic('pen-line')}${tt('Sửa ranh giới')}</button><button class="btn" data-act="tbuild" data-fresh="1">${ic('rotate-ccw')}${tt('Tải lại dữ liệu đường')}</button></div>
+  ${D.territories.length ? `<div class="note">${tt('Lưu sẽ thay toàn bộ {n} khu vực hiện có. Người đã lưu được tự xếp lại vào khu vực mới.', { n: D.territories.length })}</div>` : ''}`;
+}
 function boundaryGeom() {
   if (TS.mode === 'draw') return TS.draw.length >= 3 ? { type: 'Polygon', coordinates: [[...TS.draw, TS.draw[0]]] } : null;
-  if (!TS.areas.length) return null;
-  if (TS.areas.length === 1) return TS.areas[0].geom;
-  try { return T.union(T.featureCollection(TS.areas.map(a => T.feature(a.geom)))).geometry; } catch (e) { return TS.areas[0].geom; }
+  const g = readyAreas(); if (!g.length) return null;
+  if (g.length === 1) return g[0].geom;
+  try { return T.union(T.featureCollection(g.map(a => T.feature(a.geom)))).geometry; } catch (e) { return g[0].geom; }
 }
-const fc = (f = []) => ({ type: 'FeatureCollection', features: f });
+// update the screen in place: no map rebuild, no lost typing
+function refreshSetup() {
+  if (!onSetup() || !TS) return;
+  const c = $('#ts-chosen'); if (c) c.innerHTML = chosenHTML();
+  const h = $('#ts-hits'); if (h) h.innerHTML = hitsHTML();
+  const r = $('#ts-res'); if (r) r.innerHTML = resultsHTML();
+  const m = maps[0]; if (!m || !m.getSource('b')) return;
+  const b = boundaryGeom();
+  m.getSource('b').setData(b ? T.feature(b) : fc());
+  m.getSource('sg').setData(fc(TS.suggest.map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
+  m.getSource('pts').setData(fc(TS.draw.map(p => T.point(p))));
+  m.getSource('terr').setData(TS.results ? fc(TS.results.map((x, i) => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: TC[i % 6], dim: 0 } }))) : fc());
+  for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
+}
+function fitSetup() {
+  const m = maps[0]; if (!m) return;
+  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.map(s => s.geom)];
+  if (gs.length) m.fitBounds(bboxOf(gs), { padding: 30, duration: 400 });
+}
 MOUNT.setupTerr = () => {
-  const b = boundaryGeom(), R = TS.results && TS.results[TS.size];
-  const bounds = TS.cam ? null : R ? bboxOf(R.map(x => x.geom)) : b ? T.bbox(T.featureCollection([T.feature(b), ...TS.suggest.map(s => T.feature(s.geom))])) : D.territories.length ? bboxOf(D.territories.map(x => x.geom)) : null;
-  const m = makeMap($('#m'), { bounds, center: TS.cam?.[0] || here(), zoom: TS.cam?.[1] || 12, people: false });
+  const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.map(s => s.geom)];
+  const m = makeMap($('#m'), { bounds: TS.cam ? null : gs.length ? bboxOf(gs) : D.territories.length ? bboxOf(D.territories.map(x => x.geom)) : null, center: TS.cam?.[0] || here(), zoom: TS.cam?.[1] || 12, people: false });
   m.on('moveend', () => { TS.cam = [m.getCenter(), m.getZoom()]; });
   m.on('load', () => {
-    m.getSource('terr').setData(R ? fc(R.map((x, i) => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: TC[i % 6], dim: 0 } }))) : fc());
-    if (R) return;
-    m.addSource('sg', { type: 'geojson', data: fc(TS.suggest.map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))) });
+    m.addSource('sg', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'sg-fill', type: 'fill', source: 'sg', paint: { 'fill-color': '#7A49C9', 'fill-opacity': 0.06 } });
     m.addLayer({ id: 'sg-line', type: 'line', source: 'sg', paint: { 'line-color': '#7A49C9', 'line-width': 2, 'line-dasharray': [2, 2] } });
     if (m.getStyle().glyphs) m.addLayer({ id: 'sg-name', type: 'symbol', source: 'sg', layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 14 }, paint: { 'text-color': '#5A2DA8', 'text-halo-color': '#fff', 'text-halo-width': 2 } });
-    m.on('click', 'sg-fill', e => { if (TS.mode === 'search') addSuggested(e.features[0].properties.id); });
-    m.addSource('b', { type: 'geojson', data: b ? T.feature(b) : fc() });
+    m.on('click', 'sg-fill', e => { if (TS.mode === 'search' && !TS.results) addSuggested(e.features[0].properties.id); });
+    m.addSource('b', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'b-fill', type: 'fill', source: 'b', paint: { 'fill-color': '#0A60D0', 'fill-opacity': 0.14 } });
     m.addLayer({ id: 'b-line', type: 'line', source: 'b', paint: { 'line-color': '#0A60D0', 'line-width': 3 } });
-    m.addSource('pts', { type: 'geojson', data: T.featureCollection(TS.draw.map(p => T.point(p))) });
+    m.addSource('pts', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'pts', type: 'circle', source: 'pts', paint: { 'circle-radius': 6, 'circle-color': '#D70015', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    refreshSetup();
   });
-  if (!R) m.on('click', e => {
-    if (TS.mode !== 'draw') return;
+  m.on('click', e => {
+    if (TS.mode !== 'draw' || TS.results) return;
     TS.draw.push([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]);
-    const g = boundaryGeom();
-    m.getSource('pts')?.setData(T.featureCollection(TS.draw.map(p => T.point(p))));
-    m.getSource('b')?.setData(g ? T.feature(g) : fc());
-    const n = document.querySelector('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length });
-    const btn = document.querySelector('[data-act=tbuild]'); if (btn && g) { btn.disabled = false; btn.style.opacity = 1; }
+    refreshSetup();
+    const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length });
   });
 };
-// after each chosen area, suggest the areas that share a border with any chosen one
+
+// background loading of chosen areas: outline first, then roads (in the worker), one at a time each
+const loadQ = []; let loadBusy = false;
+function addArea(id, name, level) {
+  if (TS.areas.some(a => String(a.id) === String(id))) return;
+  const a = { id: String(id), key: 'rel' + id, name, level, geom: null, state: 'geom' };
+  TS.areas.push(a); TS.suggest = TS.suggest.filter(s => String(s.id) !== String(id));
+  loadQ.push(a); pumpLoad(); refreshSetup();
+}
+async function pumpLoad() {
+  if (loadBusy) return; loadBusy = true;
+  while (loadQ.length) {
+    const a = loadQ.shift(); if (!TS.areas.includes(a)) continue;
+    try {
+      if (!a.geom) a.geom = a.sgeom || await Geo.areaGeometry(a.id);
+      a.state = 'roads'; refreshSetup(); if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
+      wcall('prefetch', [a.key, a.geom]).then(() => { a.state = 'ready'; refreshSetup(); }).catch(() => { if (a.state === 'roads') a.state = 'geom-ok'; refreshSetup(); });
+    } catch (e) { a.state = 'error'; refreshSetup(); }
+  }
+  loadBusy = false;
+  refreshSuggest();
+}
+// suggest areas that share a border with the chosen ones (checked for the last few chosen)
+let sgBusy = false;
 async function refreshSuggest() {
-  const last = TS.areas[TS.areas.length - 1]; if (!last || !last.level) { TS.suggest = []; return; }
-  TS.suggestBusy = true; render();
-  try {
-    const got = await Geo.neighbours(last.id, last.level);
-    const have = new Set(TS.areas.map(a => String(a.id)));
-    const map = new Map(TS.suggest.map(s => [s.id, s]));
-    for (const s of got) map.set(s.id, s);
-    TS.suggest = [...map.values()].filter(s => !have.has(String(s.id)));
-  } catch (e) { toast(t('Không tìm được nơi lân cận')); }
-  TS.suggestBusy = false; render();
+  if (sgBusy) return; sgBusy = true; TS.suggestBusy = true; refreshSetup();
+  const have = () => new Set(TS.areas.map(a => String(a.id)));
+  for (const a of TS.areas.filter(x => x.geom && !x.nbDone).slice(-3)) {
+    try {
+      const got = await Geo.neighbours(a.id, a.level);
+      a.nbDone = true;
+      const m = new Map(TS.suggest.map(s => [String(s.id), s]));
+      for (const s of got) m.set(String(s.id), s);
+      TS.suggest = [...m.values()].filter(s => !have().has(String(s.id)));
+      refreshSetup();
+    } catch (e) {}
+  }
+  TS.suggestBusy = false; sgBusy = false; refreshSetup();
 }
 function addSuggested(id) {
   const s = TS.suggest.find(x => String(x.id) === String(id)); if (!s) return;
-  TS.areas.push({ id: s.id, name: s.name, level: s.level, geom: s.geom });
-  TS.suggest = TS.suggest.filter(x => x !== s);
-  render(); refreshSuggest();
+  addArea(s.id, s.name, s.level);
+  const a = TS.areas[TS.areas.length - 1]; a.sgeom = s.geom;
 }
 // progress panel: steps, elapsed time and a spinner, so it is clear the app is working
 function progressSheet() {
@@ -406,6 +472,11 @@ function progressSheet() {
   const t0 = Date.now();
   const iv = setInterval(() => { const x = $('#btime'); if (!x) return clearInterval(iv); const s = Math.round((Date.now() - t0) / 1000); x.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }, 1000);
   return (m, p, v = {}) => { const x = $('#bmsg'); if (!x) return; const vv = Object.fromEntries(Object.entries(v).map(([k, val]) => [k, typeof val === 'string' ? t(val) : val])); x.textContent = t(m, vv); $('#bbar').style.width = Math.round(p * 100) + '%'; };
+}
+async function redivide() {
+  TS.dividing = true; refreshSetup();
+  try { TS.results = await wcall('divide', [TS.sizes]); } catch (e) { toast(e.message); }
+  TS.dividing = false; refreshSetup();
 }
 
 // ----- edit territories: split / merge / rename -----
@@ -523,36 +594,42 @@ const A = {
   slv: (e, el) => slv(el.dataset.n),
   tmode: (e, el) => { TS.mode = el.dataset.v; render(); },
   asearch: async () => {
-    const q = $('#aq').value.trim(); if (!q) return;
-    $('#ares').innerHTML = `<div class="note">${tt('Đang tìm')}…</div>`;
+    const q = $('#aq').value.trim(); TS.q = q; if (!q) return;
+    TS.hits = 'busy'; refreshSetup();
     try {
       const r = await Geo.searchAreas(q);
-      $('#ares').innerHTML = `<div class="card">${r.map(a => `<button class="row" data-act="aadd" data-id="${a.id}" data-n="${esc(a.name)}" data-l="${a.level}">${ic('plus')}<span class="tx"><b>${esc(a.name)}</b><div class="s">${tt('Cấp {n}', { n: a.level })}</div></span></button>`).join('') || `<div class="row s">${tt('Không tìm thấy.')}</div>`}</div>`;
-    } catch (x) { $('#ares').innerHTML = `<div class="note">${tt('Không tải được. Kiểm tra mạng rồi thử lại.')}</div>`; }
+      const firstOf = new Set(); // tick the best match for each name typed
+      for (const h of r) { if (h.exact && !firstOf.has(h.term)) { firstOf.add(h.term); h.on = true; } }
+      if (!firstOf.size && r.length) r[0].on = true;
+      TS.hits = r;
+    } catch (x) { TS.hits = 'error'; }
+    refreshSetup();
   },
-  aadd: async (e, el) => {
-    if (TS.areas.some(a => String(a.id) === el.dataset.id)) return;
-    busy('Đang tải ranh giới');
-    try { const g = await Geo.areaGeometry(el.dataset.id); TS.areas.push({ id: el.dataset.id, name: el.dataset.n, level: el.dataset.l, geom: g }); TS.cam = null; } catch (x) { toast(t('Không tải được ranh giới')); }
-    closeSheet(); render(); refreshSuggest();
-  },
+  hitsadd: () => { const hs = TS.hits.filter(h => h.on); for (const h of hs) addArea(h.id, h.name, h.level); TS.hits = null; TS.q = ''; const q = $('#aq'); if (q) q.value = ''; refreshSetup(); },
   sadd: (e, el) => addSuggested(el.dataset.id),
-  arm: (e, el) => { TS.areas.splice(+el.dataset.i, 1); if (!TS.areas.length) TS.suggest = []; render(); },
-  dundo: () => { TS.draw.pop(); render(); }, dclear: () => { TS.draw = []; render(); },
+  saddall: () => { for (const s of [...TS.suggest]) addSuggested(s.id); },
+  arm: (e, el) => { const a = TS.areas.splice(+el.dataset.i, 1)[0]; const qi = loadQ.indexOf(a); if (qi >= 0) loadQ.splice(qi, 1); if (!TS.areas.length) TS.suggest = []; refreshSetup(); },
+  dundo: () => { TS.draw.pop(); refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length }); },
+  dclear: () => { TS.draw = []; refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: 0 }); },
   tbuild: async (e, el) => {
-    const b = TS.boundary && el.dataset.fresh ? TS.boundary : boundaryGeom(); if (!b) return;
+    const fresh = !!el.dataset.fresh;
     const say = progressSheet();
+    while (TS.mode === 'search' && TS.areas.some(a => a.state === 'geom')) { say('Đang tải ranh giới', 0.03); await new Promise(ok => setTimeout(ok, 500)); if (!$('#bmsg')) return; }
+    const b = fresh && TS.boundary ? TS.boundary : boundaryGeom(); if (!b) { closeSheet(); return; }
+    const list = TS.mode === 'draw' ? [{ key: 'draw', name: t('Vùng tự vẽ'), geom: b }] : readyAreas().map(a => ({ key: a.key, name: a.name, geom: a.geom }));
     try {
-      const p = await wcall('prepare', [b, !!el.dataset.fresh], say);
-      say('Đang chia 3 cỡ', 0.98);
-      TS.results = await wcall('divideAll', [], say);
+      const p = await wcall('prepare', [list, b, fresh], say);
+      TS.suggestSize = p.suggest; TS.sizes = { ...p.suggest };
+      say('Đang chia khu vực', 0.97);
+      TS.results = await wcall('divide', [TS.sizes], say);
       TS.cachedAt = p.cachedAt; TS.boundary = b; TS.cam = null; closeSheet(); render();
     } catch (x) { closeSheet(); if (x.message !== t('Đã dừng')) toast(t('Không chia được: {m}', { m: x.message })); }
   },
   tcancel: () => { wcancel(); closeSheet(); toast(t('Đã dừng')); },
-  tredo: () => { TS.results = null; render(); },
-  tsize: (e, el) => { TS.size = el.dataset.v; render(); },
-  tsave: async () => { busy(); const R = TS.results[TS.size]; await api('PUT', '/territories', { replaceAll: true, add: R.map(({ num, name, geom }) => ({ num, name, geom })), boundary: TS.boundary }); TS = null; await load(); closeSheet(); stack = [['home']]; render(); toast(t('Đã lưu {n} khu vực', { n: D.territories.length })); },
+  tredo: () => { TS.results = null; TS.cam = null; render(); },
+  psize: (e, el) => { TS.sizes[el.dataset.k] = el.dataset.v; redivide(); },
+  psizeall: (e, el) => { for (const k of Object.keys(TS.suggestSize)) TS.sizes[k] = el.dataset.v; redivide(); },
+  tsave: async () => { busy(); const R = TS.results; await api('PUT', '/territories', { replaceAll: true, add: R.map(({ num, name, geom }) => ({ num, name, geom })), boundary: TS.boundary }); TS = null; await load(); closeSheet(); stack = [['home']]; render(); toast(t('Đã lưu {n} khu vực', { n: D.territories.length })); },
   emode: (e, el) => { ED.mode = el.dataset.v; ED.line = []; render(); },
   ecancel: () => { ED.mode = null; ED.line = []; render(); },
   edosplit: async () => {
@@ -573,6 +650,7 @@ document.addEventListener('click', e => {
   Promise.resolve(f(e, el)).catch(x => { closeSheet(); toast(x.message || t('Có lỗi')); });
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'aq') A.asearch(); });
+document.addEventListener('input', e => { if (e.target.id === 'aq' && TS) TS.q = e.target.value; });
 let ht, held = false;
 document.addEventListener('pointerdown', e => { const b = e.target.closest('#app button,#app .tile'); held = false; if (!b || b.dataset.act === 'lang') return; ht = setTimeout(() => { held = true; slv(b.textContent.trim().slice(0, 40)); }, 650); });
 ['pointerup', 'pointercancel'].forEach(n => document.addEventListener(n, () => { clearTimeout(ht); setTimeout(() => held = false, 0); }));
@@ -583,6 +661,7 @@ document.addEventListener('change', e => {
     r.onload = () => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'), s = 360, m = Math.min(im.width, im.height); c.width = c.height = s; c.getContext('2d').drawImage(im, (im.width - m) / 2, (im.height - m) / 3, m, m, 0, 0, s, s); F.photo = c.toDataURL('image/jpeg', .8); const mm = maps[0]; const cam = mm && [mm.getCenter(), mm.getZoom()]; render(); if (cam && maps[0]) maps[0].jumpTo({ center: cam[0], zoom: cam[1] }); }; im.src = r.result; };
     r.readAsDataURL(e.target.files[0]);
   }
+  if (e.target.dataset && e.target.dataset.hit && Array.isArray(TS?.hits)) { const h = TS.hits.find(x => String(x.id) === e.target.dataset.hit); if (h) h.on = e.target.checked; const hh = $('#ts-hits'); if (hh) { const y = scrollY; hh.innerHTML = hitsHTML(); scrollTo(0, y); } }
   if (e.target.id === 'nr') { const w = $('#nuntilw'); if (w) w.style.display = e.target.value === 'subco' ? 'block' : 'none'; }
 });
 
