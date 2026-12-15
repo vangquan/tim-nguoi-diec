@@ -108,7 +108,9 @@ async function api(req, env, url) {
   if (p === '/status') return J({ setup: count === 0, name: await setting(db, 'congregation', '') });
   if (p === '/setup' && M === 'POST') {
     if (count > 0) return err(409, 'Đã cài đặt rồi');
-    if (!env.SETUP_CODE || body.code !== env.SETUP_CODE) return err(403, 'Mã cài đặt không đúng');
+    const want = String(env.SETUP_CODE || '').trim();
+    if (!want) return err(403, 'Chưa đặt mã cài đặt trên Cloudflare');
+    if (String(body.code || '').trim() !== want) return err(403, 'Mã cài đặt không đúng');
     const id = rid(), tok = rid(24);
     await db.batch([
       db.prepare(`INSERT INTO users(id,name,role,admin,created) VALUES(?,?,?,1,?)`).bind(id, String(body.name || 'Trưởng lão').slice(0, 60), ['so', 'elder'].includes(body.role) ? body.role : 'so', now()),

@@ -337,4 +337,5 @@ window.I18N = {};
 ['Lỗi {n}', 'Error {n}', '오류 {n}', 'エラー{n}'],
 ['Xong {n}', 'Done {n}', '완료 {n}', '完了 {n}'],
 ['Xong', 'Done', '완료', '完了'],
+['Chưa đặt mã cài đặt trên Cloudflare', 'No setup code has been set on Cloudflare', 'Cloudflare에 설정 코드가 없습니다', 'Cloudflareに設定コードがありません'],
 ].forEach(([vi, en, ko, ja]) => { window.I18N[vi] = { en, ko, ja }; });
