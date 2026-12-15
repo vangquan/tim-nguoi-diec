@@ -30,7 +30,8 @@
     const out = [];
     for (const term of terms) {
       const d = await nominatim('search', { q: term, countrycodes: 'vn', limit: 10, polygon_geojson: 1, extratags: 1, dedupe: 1 }, 2);
-      for (const e of d) if (isArea(e) && !out.some(o => o.id === String(e.osm_id))) out.push(toArea(e, term));
+      const got = d.filter(e => isArea(e) && !out.some(o => o.id === String(e.osm_id))).map(e => toArea(e, term));
+      out.push(...(got.some(h => h.exact) ? got.filter(h => h.exact) : got)); // exact names found: leave out the rest
       onPart(out.slice());
     }
     return out;
@@ -48,7 +49,7 @@
   async function neighbours(area, onName = () => {}) {
     let poly = area.geom; if (poly.type === 'MultiPolygon') poly = { type: 'Polygon', coordinates: poly.coordinates.slice().sort((a, b) => T.area(T.polygon(b)) - T.area(T.polygon(a)))[0] };
     const f = T.feature(poly), ring = T.lineString(poly.coordinates[0]), L = T.length(ring);
-    const n = Math.max(8, Math.min(16, Math.round(L / 1.2)));
+    const n = Math.max(12, Math.min(20, Math.round(L / 0.8)));
     const found = new Map();
     for (let k = 0; k < n; k++) {
       const p = T.along(ring, L * (k + 0.5) / n).geometry.coordinates, q = T.along(ring, Math.min(L, L * (k + 0.5) / n + 0.02)).geometry.coordinates;
