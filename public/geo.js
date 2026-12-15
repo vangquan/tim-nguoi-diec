@@ -46,11 +46,14 @@
   }
 
   // ---- neighbouring administrative areas (share a boundary way, same level) ----
+  // one request: the area's own outline + every area of the same level that shares a border with it
   async function neighbours(relId, level) {
-    const d = await root.Geo.overpass(`[out:json][timeout:90];rel(${relId});way(r)->.w;rel(bw.w)["boundary"="administrative"]["admin_level"="${level}"];out body;>;out skel qt;`);
+    const d = await root.Geo.overpass(`[out:json][timeout:90];rel(${relId});way(r)->.w;(rel(${relId});rel(bw.w)["boundary"="administrative"]["admin_level"="${level}"];);out body;>;out skel qt;`);
     const gj = root.osmtogeojson(d);
-    return gj.features.filter(f => /Polygon/.test(f.geometry.type) && /^relation\//.test(String(f.id)) && String(f.id).split('/')[1] !== String(relId))
+    const all = gj.features.filter(f => /Polygon/.test(f.geometry.type) && /^relation\//.test(String(f.id)))
       .map(f => ({ id: String(f.id).split('/')[1], name: (f.properties.tags || f.properties).name || '', level, geom: f.geometry }));
+    const self = all.find(x => x.id === String(relId));
+    return { self: self ? self.geom : null, list: all.filter(x => x.id !== String(relId)) };
   }
 
   // ---- planar faces from OSM ways ----

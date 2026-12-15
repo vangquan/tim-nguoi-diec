@@ -419,9 +419,9 @@ MOUNT.setupTerr = () => {
 
 // background loading of chosen areas: outline first, then roads (in the worker), one at a time each
 const loadQ = []; let loadBusy = false;
-function addArea(id, name, level) {
+function addArea(id, name, level, sgeom) {
   if (TS.areas.some(a => String(a.id) === String(id))) return;
-  const a = { id: String(id), key: 'rel' + id, name, level, geom: null, state: 'geom' };
+  const a = { id: String(id), key: 'rel' + id, name, level, geom: sgeom || null, sgeom, state: 'geom' };
   TS.areas.push(a); TS.suggest = TS.suggest.filter(s => String(s.id) !== String(id));
   loadQ.push(a); pumpLoad(); refreshSetup();
 }
@@ -430,35 +430,29 @@ async function pumpLoad() {
   while (loadQ.length) {
     const a = loadQ.shift(); if (!TS.areas.includes(a)) continue;
     try {
+      // outline and neighbours come back in the same request, so suggestions show as soon as the outline does
+      if (!a.nbDone) {
+        TS.suggestBusy = true; refreshSetup();
+        try {
+          const r = await Geo.neighbours(a.id, a.level);
+          a.nbDone = true;
+          if (!a.geom) a.geom = a.sgeom || r.self;
+          const have = new Set(TS.areas.map(x => String(x.id)));
+          const m = new Map(TS.suggest.map(s => [String(s.id), s]));
+          for (const s of r.list) if (!have.has(String(s.id))) m.set(String(s.id), s);
+          TS.suggest = [...m.values()];
+        } catch (e) {}
+      }
       if (!a.geom) a.geom = a.sgeom || await Geo.areaGeometry(a.id);
-      a.state = 'roads'; refreshSetup(); if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
+      a.state = 'roads'; TS.suggestBusy = loadQ.length > 0; refreshSetup(); if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
       wcall('prefetch', [a.key, a.geom]).then(() => { a.state = 'ready'; refreshSetup(); }).catch(() => { if (a.state === 'roads') a.state = 'geom-ok'; refreshSetup(); });
     } catch (e) { a.state = 'error'; refreshSetup(); }
   }
-  loadBusy = false;
-  refreshSuggest();
-}
-// suggest areas that share a border with the chosen ones (checked for the last few chosen)
-let sgBusy = false;
-async function refreshSuggest() {
-  if (sgBusy) return; sgBusy = true; TS.suggestBusy = true; refreshSetup();
-  const have = () => new Set(TS.areas.map(a => String(a.id)));
-  for (const a of TS.areas.filter(x => x.geom && !x.nbDone).slice(-3)) {
-    try {
-      const got = await Geo.neighbours(a.id, a.level);
-      a.nbDone = true;
-      const m = new Map(TS.suggest.map(s => [String(s.id), s]));
-      for (const s of got) m.set(String(s.id), s);
-      TS.suggest = [...m.values()].filter(s => !have().has(String(s.id)));
-      refreshSetup();
-    } catch (e) {}
-  }
-  TS.suggestBusy = false; sgBusy = false; refreshSetup();
+  loadBusy = false; TS.suggestBusy = false; refreshSetup();
 }
 function addSuggested(id) {
   const s = TS.suggest.find(x => String(x.id) === String(id)); if (!s) return;
-  addArea(s.id, s.name, s.level);
-  const a = TS.areas[TS.areas.length - 1]; a.sgeom = s.geom;
+  addArea(s.id, s.name, s.level, s.geom);
 }
 // progress panel: steps, elapsed time and a spinner, so it is clear the app is working
 function progressSheet() {
