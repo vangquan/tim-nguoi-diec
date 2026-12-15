@@ -22,7 +22,7 @@
   }
   const isArea = e => e.osm_type === 'relation' && e.category === 'boundary' && e.type === 'administrative' && e.geojson && /Polygon/.test(e.geojson.type);
   const norm = x => (x || '').toLowerCase().normalize('NFC').replace(/^(phường|xã|đặc khu|thị trấn|quận|huyện|thị xã|thành phố|tỉnh)\s+/, '').trim();
-  const parentOf = e => { const p = (e.display_name || '').split(',').map(s => s.trim()).filter(s => s && !/^\d+$/.test(s) && !/^(việt nam|vietnam)$/i.test(s)); return p.slice(1).join(', '); };
+  const parentOf = e => { const p = (e.display_name || '').split(',').map(s => s.trim()).filter(s => s && !/^\d+$/.test(s) && !/^(việt nam|vietnam)$/i.test(s)); return p.length > 1 ? p[p.length - 1] : ''; }; // the province
   const toArea = (e, term) => ({ id: String(e.osm_id), name: e.name || e.display_name.split(',')[0], level: +((e.extratags || {}).admin_level) || 0, parent: parentOf(e), geom: e.geojson, term, exact: !!term && norm(e.name) === norm(term), rank: e.importance || 0 });
   // search one or more names (separated by commas); onPart shows results as each name comes back
   async function searchAreas(text, onPart = () => {}) {
