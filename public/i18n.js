@@ -349,6 +349,7 @@ window.I18N = {};
 ['Vùng rộng nên làm trên máy tính hoặc iPad.', 'For a wide area use a computer or iPad.', '넓은 지역은 컴퓨터나 iPad에서 하세요.', '広い地域はパソコンかiPadで行ってください。'],
 ['Vùng tự vẽ', 'Hand-drawn area', '손으로 그린 지역', '手で描いた地域'],
 ['Mỗi khu vực có lượng đường phố gần bằng nhau: Nhỏ khoảng 6 km, Vừa khoảng 12 km, Lớn khoảng 24 km (ngõ nhỏ tính một nửa). Chỗ đông nhà tự có khu vực nhỏ hơn chỗ thưa nhà.', 'Each territory has about the same amount of streets: Small about 6 km, Medium about 12 km, Large about 24 km (small lanes count half). Dense parts automatically get smaller territories than sparse parts.', '각 구역의 도로 양은 거의 같습니다: 작게 약 6km, 보통 약 12km, 크게 약 24km(좁은 골목은 절반으로 계산). 집이 많은 곳은 자동으로 더 작은 구역이 됩니다.', '各区域の道の量はほぼ同じです：小は約6km、中は約12km、大は約24km（細い路地は半分として計算）。家が多い所は自動で小さな区域になります。'],
+['Chưa rõ tên', 'Name not known yet', '이름 확인 중', '名前を確認中'],
 ['Thêm nơi mới', 'Add new places', '새 지역 추가', '新しい場所を追加'],
 ['Thêm nơi mới hoặc chia lại', 'Add new places or redo', '새 지역 추가 또는 다시 나누기', '新しい場所の追加・分け直し'],
 ['Chia lại tất cả', 'Redo everything', '전체 다시 나누기', 'すべて分け直す'],

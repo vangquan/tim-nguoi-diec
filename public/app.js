@@ -91,7 +91,7 @@ const busy = (m = 'Đang lưu') => sheet(`<div style="text-align:center;padding:
 
 // ---------- router ----------
 let stack = [['home']];
-let maps = []; window.tndMaps = () => maps;
+let maps = []; window.tndMaps = () => maps; window.tndFaces = () => facesAll;
 const go = (...v) => { stack.push(v); render(); scrollTo(0, 0); };
 const back = () => { if (stack.length > 1) stack.pop(); render(); scrollTo(0, 0); };
 const bar = (title, right = '') => `<div class="bar">${stack.length > 1 ? `<button class="back" data-act="back">${ic('chevron-left')}${tt('Quay lại')}</button>` : '<span class="sp"></span>'}<div class="t">${esc(title)}</div><span class="sp">${right}</span></div>`;
@@ -385,8 +385,8 @@ const stateIcon = a => a.state === 'ready' ? `<span title="${tt('Sẵn sàng')}"
 const stateText = a => a.state === 'roads' && a.prog ? 'Đang tải đường · {a}/{b}' : a.state === 'error' ? (a.err === 'geom' ? 'Không tải được ranh giới' : 'Không tải được đường phố') : ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Đã dừng tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng' }[a.state] || '');
 function chosenHTML() {
   const b = boundaryGeom(), ready = TS.areas.filter(a => a.state === 'ready').length;
-  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s" id="st-${a.key}">${tt(stateText(a), a.prog || {})}</div></span>${a.state === 'error' || a.state === 'geom-ok' ? `<button class="btn" data-act="aretry" data-i="${i}" style="min-height:40px;font-size:15px">${ic('rotate-ccw')}${tt('Thử lại')}</button>` : ''}<button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
-   ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${ic('plus')}${esc(s.name)}</button>`).join('')}<button class="chip" data-act="saddall" style="min-height:40px;background:#7A49C9;color:#fff">${ic('plus')}${tt('Thêm tất cả')}</button></div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}` : '';
+  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row" data-hl="ar:${a.key}">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s" id="st-${a.key}">${tt(stateText(a), a.prog || {})}</div></span>${a.state === 'error' || a.state === 'geom-ok' ? `<button class="btn" data-act="aretry" data-i="${i}" style="min-height:40px;font-size:15px">${ic('rotate-ccw')}${tt('Thử lại')}</button>` : ''}<button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
+   ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" data-hl="sg:${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${s.pending ? '<span class="spin" style="width:16px;height:16px;border-width:2px"></span>' : ic('plus')}${s.sure ? esc(s.name) : `<span style="opacity:.65;font-style:italic">${s.name ? esc(s.name) : tt('Chưa rõ tên')}…</span>`}</button>`).join('')}<button class="chip" data-act="saddall" style="min-height:40px;background:#7A49C9;color:#fff">${ic('plus')}${tt('Thêm tất cả')}</button></div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}` : '';
   return `${list}
   <div class="grp">${tt('Bước 2 · Tự chia khu vực')}</div>
   <button class="btn pri" data-act="tbuild" ${b ? '' : 'disabled style="opacity:.5"'}>${ic('wand-sparkles')}${tt('Tự chia theo đường phố')}</button>
@@ -418,12 +418,13 @@ function refreshSetup() {
   const m = maps[0]; if (!m || !m.getSource('b')) return;
   const b = boundaryGeom();
   m.getSource('b').setData(b ? T.feature(b) : fc());
+  if (m.getSource('ch')) m.getSource('ch').setData(fc(readyAreas().map(a => ({ type: 'Feature', geometry: a.geom, properties: { id: a.key } }))));
   m.getSource('sg').setData(fc(TS.suggest.filter(s => s.geom).map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
   m.getSource('pts').setData(fc(TS.draw.map(p => T.point(p))));
   const old = keeping() ? D.territories.map(x => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: '#8E8E93', dim: 1 } })) : [];
   m.getSource('terr').setData(fc([...old, ...(TS.results ? TS.results.map((x, i) => ({ type: 'Feature', geometry: x.geom, properties: { num: x.num, st: 'none', col: TC[i % 6], dim: 0 } })) : [])]));
   if (m.getSource('cuts')) m.getSource('cuts').setData(TS.results ? cutsFC(TS.cuts) : fc());
-  for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
+  for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name', 'ch-fill', 'hl-fill', 'hl-line']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
 }
 function fitSetup() {
   const m = maps[0]; if (!m) return;
@@ -443,6 +444,16 @@ MOUNT.setupTerr = () => {
     m.addSource('b', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'b-fill', type: 'fill', source: 'b', paint: { 'fill-color': '#0A60D0', 'fill-opacity': 0.14 } });
     m.addLayer({ id: 'b-line', type: 'line', source: 'b', paint: { 'line-color': '#0A60D0', 'line-width': 3 } });
+    m.addSource('ch', { type: 'geojson', data: fc() });
+    m.addLayer({ id: 'ch-fill', type: 'fill', source: 'ch', paint: { 'fill-color': '#000', 'fill-opacity': 0.01 } });
+    m.addSource('hl', { type: 'geojson', data: fc() });
+    m.addLayer({ id: 'hl-fill', type: 'fill', source: 'hl', paint: { 'fill-color': '#FFD60A', 'fill-opacity': 0.35 } });
+    m.addLayer({ id: 'hl-line', type: 'line', source: 'hl', paint: { 'line-color': '#FF9F0A', 'line-width': 4 } });
+    const hov = (layer, pre) => {
+      m.on('mousemove', layer, e => { if (TS.results) return; m.getCanvas().style.cursor = layer === 'sg-fill' ? 'pointer' : ''; setHL(pre + e.features[0].properties.id); });
+      m.on('mouseleave', layer, () => { m.getCanvas().style.cursor = ''; setHL(null); });
+    };
+    hov('sg-fill', 'sg:'); hov('ch-fill', 'ar:');
     m.addSource('pts', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'pts', type: 'circle', source: 'pts', paint: { 'circle-radius': 6, 'circle-color': '#D70015', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
     refreshSetup();
@@ -474,7 +485,7 @@ async function pumpLoad() {
     if (!TS || !TS.areas.includes(a)) continue;
     if (TS.areas.filter(x => x.geom).length <= 2) fitSetup();
     loadRoads(a);
-    if (!a.nbDone) { nbQ.push(a); pumpNb(); }
+    refreshFaces();
   }
   loadBusy = false;
 }
@@ -484,24 +495,75 @@ function loadRoads(a) {
     .then(() => { a.state = 'ready'; refreshSetup(); })
     .catch(() => { if (a.state === 'roads') { a.state = 'error'; a.err = 'roads'; } refreshSetup(); });
 }
-// suggest areas that touch the chosen ones; names show up one by one, outlines at the end
-const nbQ = []; let nbBusy = false;
-async function pumpNb() {
-  if (nbBusy || !TS) return; nbBusy = true; TS.suggestBusy = true; refreshSetup();
-  while (nbQ.length) {
-    const a = nbQ.shift(); if (!TS || !TS.areas.includes(a) || a.nbDone) continue;
-    try {
-      await Geo.neighbours(a, s => { if (!TS || TS.areas.some(x => x.id === s.id) || TS.suggest.some(x => String(x.id) === s.id)) return; TS.suggest.push(s); refreshSetup(); });
-      a.nbDone = true;
-    } catch (e) {}
-    refreshSetup();
+// neighbours: outlines come from the map tiles at once; their names come from Nominatim, nearest first
+const NAMES = new Map(); // outline key -> area {id, name, level, parent}, or null when it is not a ward or commune
+let facesAll = [], facesBusy = false, facesAgain = false, naming = false;
+async function refreshFaces() {
+  if (!TS) return; if (facesBusy) { facesAgain = true; return; }
+  const ch = readyAreas(); if (!ch.length) { updateSuggest(); return; }
+  facesBusy = true; TS.suggestBusy = true; refreshSetup();
+  const boxes = ch.map(a => { const b = T.bbox(T.feature(a.geom)); return [b[0] - 0.12, b[1] - 0.12, b[2] + 0.12, b[3] + 0.12]; });
+  try { facesAll = await wcall('faces', [boxes]); } catch (e) {}
+  facesBusy = false; if (TS) TS.suggestBusy = false;
+  if (facesAgain) { facesAgain = false; return refreshFaces(); }
+  updateSuggest();
+}
+function updateSuggest() {
+  if (!TS) return;
+  const ch = readyAreas(); if (!ch.length) { TS.suggest = []; refreshSetup(); return; }
+  const chosen = new Set(TS.areas.map(a => a.id)), lv = ch[0].level;
+  // points every 50 m along the chosen edges, in a grid: an outline that comes near them touches the chosen area
+  const G = 0.002, grid = new Set();
+  for (const a of ch) for (const ring of (a.geom.type === 'Polygon' ? [a.geom.coordinates[0]] : a.geom.coordinates.map(p => p[0]))) for (let j = 1; j < ring.length; j++) {
+    const p = ring[j - 1], q = ring[j], n = Math.ceil(T.distance(p, q) / 0.05) || 1;
+    for (let k = 0; k <= n; k++) grid.add(Math.floor((p[0] + (q[0] - p[0]) * k / n) / G) + ':' + Math.floor((p[1] + (q[1] - p[1]) * k / n) / G));
   }
-  nbBusy = false; if (TS) TS.suggestBusy = false; refreshSetup();
+  const near = f => { for (const ring of f.geom.coordinates) for (const v of ring) { const cx = Math.floor(v[0] / G), cy = Math.floor(v[1] / G); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) if (grid.has((cx + i) + ':' + (cy + j))) return true; } return false; };
+  const feats = ch.map(a => T.feature(a.geom)), seen = new Set(), keep = new Map((TS.suggest || []).map(x => [x.id, x]));
+  const list = [];
+  for (const f of facesAll) {
+    const nm = NAMES.get(f.key);
+    if (nm === null || (nm && (chosen.has(nm.id) || seen.has(nm.id) || (lv && nm.level && nm.level !== lv)))) continue;
+    if (feats.some(c => T.booleanPointInPolygon(f.pt, c)) || !near(f)) continue;
+    if (nm) seen.add(nm.id);
+    list.push({ id: f.key, geom: f.geom, pt: f.pt, name: nm ? nm.name : f.label, sure: !!nm, rel: nm && nm.id, level: nm && nm.level, parent: nm && nm.parent, pending: keep.get(f.key)?.pending });
+  }
+  TS.suggest = list; refreshSetup(); nameQueue();
 }
-function addSuggested(id) {
+async function nameQueue() {
+  if (naming) return; naming = true;
+  while (TS) {
+    const ch = readyAreas(); if (!ch.length) break;
+    const c = T.centroid(T.featureCollection(ch.map(a => T.feature(a.geom)))).geometry.coordinates;
+    const todo = TS.suggest.filter(s => !NAMES.has(s.id)).sort((a, b) => T.distance(a.pt, c) - T.distance(b.pt, c));
+    if (!todo.length) break;
+    const s = todo[0];
+    try { NAMES.set(s.id, await Geo.areaAt(s.pt, 0)); } catch (e) { NAMES.set(s.id, undefined); s.sure = true; }
+    updateSuggest();
+  }
+  naming = false;
+}
+async function addSuggested(id) {
   const s = TS.suggest.find(x => String(x.id) === String(id)); if (!s) return;
-  addArea(s.id, s.name, s.level, s.geom, s.parent);
+  if (!s.rel) {
+    s.pending = true; refreshSetup();
+    try { const r = await Geo.areaAt(s.pt, 3); NAMES.set(s.id, r); if (r) { s.rel = r.id; s.name = r.name; s.level = r.level; s.parent = r.parent; } } catch (e) {}
+    s.pending = false;
+    if (!s.rel) { updateSuggest(); return; }
+  }
+  addArea(s.rel, s.name, s.level, null, s.parent);
 }
+// light up an area on the map while the pointer is over its name, and the name while over its area
+function setHL(code) {
+  const m = maps[0]; if (!m || !m.getSource('hl') || !TS) return;
+  let g = null;
+  if (code) { const [k, id] = [code.slice(0, 2), code.slice(3)]; g = k === 'sg' ? TS.suggest.find(x => x.id === id)?.geom : TS.areas.find(a => a.key === id)?.geom; }
+  m.getSource('hl').setData(g ? T.feature(g) : fc());
+  document.querySelectorAll('[data-hl].hov').forEach(e => e.classList.remove('hov'));
+  if (code) document.querySelectorAll(`[data-hl="${code}"]`).forEach(e => e.classList.add('hov'));
+}
+document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-hl]'); if (el && onSetup()) setHL(el.dataset.hl); });
+document.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-hl]'); if (el && !el.contains(e.relatedTarget) && onSetup()) setHL(null); });
 // progress panel: steps, elapsed time and a spinner, so it is clear the app is working
 function progressSheet() {
   const narrow = innerWidth < 700, b = boundaryGeom(), km2 = b ? T.area(T.feature(b)) / 1e6 : 0;
@@ -663,8 +725,8 @@ const A = {
   hitsadd: () => { if (!Array.isArray(TS.hits)) return; const hs = TS.hits.filter(h => h.on); for (const h of hs) addArea(h.id, h.name, h.level, h.geom, h.parent); TS.hits = null; TS.q = ''; const q = $('#aq'); if (q) q.value = ''; refreshSetup(); },
   sadd: (e, el) => addSuggested(el.dataset.id),
   aretry: (e, el) => { const a = TS.areas[+el.dataset.i]; if (!a) return; if (a.err === 'geom') { a.state = 'geom'; loadQ.push(a); pumpLoad(); } else loadRoads(a); refreshSetup(); },
-  saddall: () => { for (const s of [...TS.suggest]) addSuggested(s.id); },
-  arm: (e, el) => { const a = TS.areas.splice(+el.dataset.i, 1)[0]; const qi = loadQ.indexOf(a); if (qi >= 0) loadQ.splice(qi, 1); if (!TS.areas.length) TS.suggest = []; refreshSetup(); },
+  saddall: async () => { for (const s of [...TS.suggest]) await addSuggested(s.id); },
+  arm: (e, el) => { const a = TS.areas.splice(+el.dataset.i, 1)[0]; const qi = loadQ.indexOf(a); if (qi >= 0) loadQ.splice(qi, 1); updateSuggest(); refreshSetup(); },
   dundo: () => { TS.draw.pop(); refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length }); },
   dclear: () => { TS.draw = []; refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: 0 }); },
   tbuild: async (e, el) => {

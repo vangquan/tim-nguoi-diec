@@ -45,28 +45,56 @@
     }
     return out;
   }
-  // areas that touch this one: ask "what is here?" at points just outside its edge, all round
-  async function neighbours(area, onName = () => {}) {
-    let poly = area.geom; if (poly.type === 'MultiPolygon') poly = { type: 'Polygon', coordinates: poly.coordinates.slice().sort((a, b) => T.area(T.polygon(b)) - T.area(T.polygon(a)))[0] };
-    const f = T.feature(poly), ring = T.lineString(poly.coordinates[0]), L = T.length(ring);
-    const n = Math.max(12, Math.min(20, Math.round(L / 0.8)));
-    const found = new Map();
-    for (let k = 0; k < n; k++) {
-      const p = T.along(ring, L * (k + 0.5) / n).geometry.coordinates, q = T.along(ring, Math.min(L, L * (k + 0.5) / n + 0.02)).geometry.coordinates;
-      const br = T.bearing(p, q);
-      let o = T.destination(p, 0.3, br + 90).geometry.coordinates;
-      if (T.booleanPointInPolygon(o, f)) o = T.destination(p, 0.3, br - 90).geometry.coordinates;
-      try {
-        const e = await nominatim('reverse', { lat: o[1].toFixed(6), lon: o[0].toFixed(6), zoom: 12, extratags: 1 }, 0);
-        const lv = +((e.extratags || {}).admin_level) || 0;
-        if (e.osm_type === 'relation' && String(e.osm_id) !== String(area.id) && (!area.level || lv === area.level) && !found.has(String(e.osm_id))) {
-          const s = { id: String(e.osm_id), name: e.name || (e.display_name || '').split(',')[0], level: lv, geom: null };
-          found.set(s.id, s); onName(s);
-        }
-      } catch (x) {}
+  // which ward or commune is at this point (used to name an outline the map already shows)
+  async function areaAt(pt, prio = 0) {
+    const e = await nominatim('reverse', { lat: pt[1].toFixed(6), lon: pt[0].toFixed(6), zoom: 12, extratags: 1 }, prio);
+    if (!e || e.osm_type !== 'relation') return null;
+    return { id: String(e.osm_id), name: e.name || (e.display_name || '').split(',')[0], level: +((e.extratags || {}).admin_level) || 0, parent: parentOf(e) };
+  }
+
+  // ---- ward and commune outlines straight from the map tiles: shown at once, named afterwards ----
+  const AZ = 11, adminCache = new Map();
+  async function adminTile(x, y) {
+    const k = x + '/' + y; if (adminCache.has(k)) return adminCache.get(k);
+    const job = (async () => {
+      const url = await tileTemplate(); let buf = null;
+      for (let i = 0; i < 3 && !buf; i++) { try { const r = await fetch(url.replace('{z}', AZ).replace('{x}', x).replace('{y}', y)); if (r.ok) buf = await r.arrayBuffer(); } catch (e) { await new Promise(ok => setTimeout(ok, 1000)); } }
+      if (!buf) throw new Error('Không tải được bản đồ');
+      const vt = new root.VectorTile(new root.Pbf(new Uint8Array(buf))), lines = [], places = [];
+      const B = vt.layers.boundary, P = vt.layers.place, s = 1 << (TZ - AZ);
+      // in level-14 tile units, the same grid the streets use
+      if (B) for (let i = 0; i < B.length; i++) {
+        const f = B.feature(i), p = f.properties; if (f.type !== 2 || +p.admin_level > 6 || p.maritime) continue;
+        for (const ln of f.loadGeometry()) for (const l of clipLine(ln.map(q => [q.x, q.y]))) lines.push(l.map(q => [(x * TE + q[0]) * s, (y * TE + q[1]) * s]));
+      }
+      if (P) for (let i = 0; i < P.length; i++) {
+        const f = P.feature(i), p = f.properties; if (!p.name || !/^(city|town|suburb|village|quarter)$/.test(p.class)) continue;
+        const q = f.loadGeometry()[0][0]; if (q.x < 0 || q.y < 0 || q.x > TE || q.y > TE) continue;
+        places.push({ name: p.name, cls: p.class, X: (x * TE + q.x) * s, Y: (y * TE + q.y) * s });
+      }
+      return { lines, places };
+    })();
+    adminCache.set(k, job); job.catch(() => adminCache.delete(k));
+    return job;
+  }
+  // all outlines around the given boxes [[w,s,e,n], ...]
+  async function adminFaces(boxes) {
+    const keys = new Set();
+    for (const b of boxes) for (let x = Math.floor(lon2x(b[0]) / 8); x <= Math.floor(lon2x(b[2]) / 8); x++) for (let y = Math.floor(lat2y(b[3]) / 8); y <= Math.floor(lat2y(b[1]) / 8); y++) keys.add(x + '/' + y);
+    const tiles = await Promise.all([...keys].map(k => adminTile(...k.split('/').map(Number))));
+    const nodes = new Map(), ways = [], places = []; let wid = 1;
+    const id = (X, Y) => { const ix = Math.round(X / 4) * 4, iy = Math.round(Y / 4) * 4, k = ix * 134217728 + iy; if (!nodes.has(k)) nodes.set(k, { type: 'node', id: k, lon: X2lon(ix), lat: Y2lat(iy) }); return k; };
+    for (const t of tiles) {
+      for (const l of t.lines) { const ids = []; for (const q of l) { const k = id(q[0], q[1]); if (ids[ids.length - 1] !== k) ids.push(k); } if (ids.length > 1) ways.push({ type: 'way', id: wid++, nodes: ids, tags: {} }); }
+      places.push(...t.places);
     }
-    if (found.size) for (const a of await lookup([...found.keys()])) { const s = found.get(a.id); if (s) s.geom = a.geom; }
-    return [...found.values()];
+    const faces = graphFaces({ elements: [...nodes.values(), ...ways] }, null, { any: true, tol: 12 });
+    const rank = { city: 0, town: 1, suburb: 2, quarter: 3, village: 4 };
+    return faces.filter(f => T.area(f) > 20000).map(f => {
+      const inside = places.filter(p => T.booleanPointInPolygon([X2lon(p.X), Y2lat(p.Y)], f)).sort((a, b) => rank[a.cls] - rank[b.cls]);
+      const pt = T.pointOnFeature(f).geometry.coordinates;
+      return { key: pt[0].toFixed(4) + ',' + pt[1].toFixed(4), geom: f.geometry, pt, label: inside.length && rank[inside[0].cls] <= 3 ? inside[0].name : '' };
+    });
   }
 
   // ---- streets: from OpenFreeMap's vector map tiles (the same fast server that draws the base map) ----
@@ -156,7 +184,7 @@
   const MINOR = 'unclassified|residential|living_street|pedestrian|service|track|footway|path';
   function bboxStr(g) { const b = T.bbox(g); return `${b[1]},${b[0]},${b[3]},${b[2]}`; }
 
-  function graphFaces(data, clip) {
+  function graphFaces(data, clip, opt = {}) {
     const nodes = new Map(); const ways = [];
     for (const e of data.elements) {
       if (e.type === 'node') nodes.set(e.id, [e.lon, e.lat]);
@@ -165,7 +193,7 @@
         if (t.bridge && t.bridge !== 'no') continue;
         if (t.tunnel && t.tunnel !== 'no') continue;
         if (/_link$/.test(t.highway || '')) continue;
-        if (!roadFactor(t)) continue;
+        if (!opt.any && !roadFactor(t)) continue;
         ways.push(e);
       }
     }
@@ -190,7 +218,7 @@
     // a lane that stops a metre short of the street it joins (map tiles drop some corner points): join it
     {
       const deg = new Map(); for (const sg of segs) { deg.set(sg.a, (deg.get(sg.a) || 0) + 1); deg.set(sg.b, (deg.get(sg.b) || 0) + 1); }
-      const kx = Math.cos((nodes.get(segs[0] ? segs[0].a : 0) || [0, 21])[1] * Math.PI / 180), TOL = 1.6 / 111320;
+      const kx = Math.cos((nodes.get(segs[0] ? segs[0].a : 0) || [0, 21])[1] * Math.PI / 180), TOL = (opt.tol || 1.6) / 111320;
       const dist2 = (p, q) => ((p[0] - q[0]) * kx) ** 2 + (p[1] - q[1]) ** 2;
       const extra = [];
       for (const [nd, dg] of deg) {
@@ -233,7 +261,7 @@
       for (const m of s) { const t = adj.get(m); t.delete(n); if (t.size < 2) stack.push(m); }
       adj.delete(n);
     }
-    const lat0 = clip ? T.centroid(clip).geometry.coordinates[1] : 21; const kx = Math.cos(lat0 * Math.PI / 180);
+    const lat0 = clip ? T.centroid(clip).geometry.coordinates[1] : ((nodes.values().next().value || [0, 21])[1]); const kx = Math.cos(lat0 * Math.PI / 180);
     const ang = (a, b) => { const p = nodes.get(a), q = nodes.get(b); return Math.atan2(q[1] - p[1], (q[0] - p[0]) * kx); };
     const order = new Map();
     for (const [n, s] of adj) order.set(n, [...s].sort((x, y) => ang(n, x) - ang(n, y)));
@@ -678,5 +706,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { joinFaces, searchAreas, lookup, neighbours, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);

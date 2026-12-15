@@ -51,6 +51,8 @@ onmessage = async ({ data: { id, fn, args } }) => {
       const suggest = {};
       for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
       result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
+    } else if (fn === 'faces') {
+      result = await Geo.adminFaces(args[0]);
     } else if (fn === 'divide') {
       const [sizes] = args;                     // {areaKey: size}
       const feats = areas.map(a => [a.key, turf.feature(a.geom)]);
