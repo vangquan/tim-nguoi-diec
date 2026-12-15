@@ -21,6 +21,7 @@ Không hội thánh nào thấy dữ liệu của hội thánh khác, và ngư�
    - Giữ nguyên các ô khác, bấm **Create and deploy**.
 4. Khi xong, Cloudflare cho một địa chỉ dạng `https://tim-nguoi-diec.<tên>.workers.dev`. **Mở địa chỉ đó.**
 5. Nhập tên hội thánh, tên của anh, và mã cài đặt. Anh trở thành trưởng lão quản lý app.
+   Nếu app báo chưa có mã hoặc mã không đúng: vào Cloudflare → **Workers & Pages** → **tim-nguoi-diec** → **Settings** → **Runtime variables and secrets** → **+ Add variable** → Type **Secret**, tên `SETUP_CODE`, nhập mã → **Deploy**.
 6. **Vẽ ranh giới hội thánh**: chọn các xã, phường theo tên, hoặc vẽ bằng tay trên bản đồ.
    Bấm **Tự chia theo đường phố**. Nơi đông nhà có khu vực nhỏ, nơi thưa nhà có khu vực lớn.
    Nên làm bước này trên iPad hoặc máy tính.

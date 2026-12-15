@@ -4,7 +4,7 @@
   "description": "App giúp hội thánh ngôn ngữ ký hiệu tìm và thăm lại người Điếc theo khu vực",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy && node scripts/copy-setup-code.mjs"
   },
   "license": "MIT",
   "devDependencies": {
