@@ -1,0 +1,63 @@
+# Tìm người Điếc
+
+App giúp hội thánh ngôn ngữ ký hiệu tìm, lưu và thăm lại người Điếc theo khu vực.
+Chạy trên iPhone, iPad, Android và máy tính, trong trình duyệt. Miễn phí.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/vangquan/tim-nguoi-diec)
+
+## Mỗi hội thánh có một bản riêng
+
+Dữ liệu của hội thánh nằm trên tài khoản Cloudflare của chính hội thánh.
+Không hội thánh nào thấy dữ liệu của hội thánh khác, và người làm ra app cũng không thấy.
+
+## Cài đặt (khoảng 15 phút)
+
+1. **Tạo tài khoản Cloudflare miễn phí** tại [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
+   Nên dùng email riêng của hội thánh, không dùng email cá nhân, để dễ bàn giao.
+2. **Tạo tài khoản GitHub miễn phí** tại [github.com/signup](https://github.com/signup), cũng bằng email đó.
+3. **Bấm nút "Deploy to Cloudflare"** ở trên.
+   - Đăng nhập Cloudflare, rồi nối với GitHub khi được hỏi.
+   - Ở ô **SETUP_CODE**, tự đặt một mã cài đặt, ví dụ 6 chữ số. Nhớ mã này.
+   - Giữ nguyên các ô khác, bấm **Create and deploy**.
+4. Khi xong, Cloudflare cho một địa chỉ dạng `https://tim-nguoi-diec.<tên>.workers.dev`. **Mở địa chỉ đó.**
+5. Nhập tên hội thánh, tên của anh, và mã cài đặt. Anh trở thành trưởng lão quản lý app.
+6. **Vẽ ranh giới hội thánh**: chọn các xã, phường theo tên, hoặc vẽ bằng tay trên bản đồ.
+   Bấm **Tự chia theo đường phố**. Nơi đông nhà có khu vực nhỏ, nơi thưa nhà có khu vực lớn.
+   Nên làm bước này trên iPad hoặc máy tính.
+7. **Mời người dùng**: Quản lý → Mời người dùng mới → chọn vai trò → gửi link qua Telegram.
+   Mỗi link dùng được một lần, cho một người.
+
+Muốn trình diễn trước khi dùng thật: Quản lý → **Tạo người mẫu**. Khi bắt đầu dùng thật, bấm **Xóa người mẫu**.
+
+## Thêm vào màn hình chính
+
+- iPhone, iPad: mở bằng Safari → nút Chia sẻ → **Thêm vào MH chính**.
+- Android: mở bằng Chrome → menu ⋮ → **Thêm vào màn hình chính**.
+
+## Vai trò
+
+| Vai trò | Xem | Thêm, sửa người | Khu vực |
+|---|---|---|---|
+| Công bố | Tất cả | Có | Nhận, trả, báo xong |
+| Giám thị nhóm | Tất cả | Có | Nhận, trả, báo xong |
+| Tôi tớ khu vực | Tất cả | Có | Chia, sửa, gộp |
+| Giám thị công tác | Tất cả | Có | Tất cả |
+| Trưởng lão | Tất cả | Có | Xác nhận "Không có người ở" |
+| Giám thị vòng quanh | Tất cả | Không | Nhận khu vực |
+| Giám thị vòng quanh thay thế | Tất cả, chỉ đến ngày hết quyền | Không | Nhận khu vực |
+
+Quyền **quản lý** (người dùng, thùng rác, xóa theo yêu cầu, tạm khóa) do hội đồng trưởng lão giao, khi tạo link mời.
+
+## Riêng tư
+
+- Chỉ người có link mời mới vào được.
+- Người bị gỡ mất quyền ngay.
+- **Tạm khóa** chặn mọi người trừ trưởng lão.
+- Khi một người Điếc xin không lưu thông tin, trưởng lão **xóa vĩnh viễn**; app chỉ ghi ngày xóa và người xóa.
+- **Tải bản sao lưu** để giữ một bản dữ liệu.
+- Có dùng app hay không là do hội đồng trưởng lão mỗi hội thánh quyết định.
+
+## Phần mềm dùng trong app
+
+Bản đồ nền [OpenFreeMap](https://openfreemap.org) và dữ liệu [OpenStreetMap](https://www.openstreetmap.org/copyright).
+Thư viện [MapLibre GL JS](https://maplibre.org) (BSD-3), [Turf](https://turfjs.org) (MIT), [osmtogeojson](https://github.com/tyrasd/osmtogeojson) (MIT), biểu tượng [Lucide](https://lucide.dev) (ISC).
