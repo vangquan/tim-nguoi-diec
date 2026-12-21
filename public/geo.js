@@ -135,6 +135,7 @@
     }
     return out.filter(l => l.length > 1);
   }
+  const tileMem = new Map(); // recent street tiles, so drawing again nearby is instant
   async function roads(geom, say = () => {}) {
     const b = T.bbox(T.feature(geom)), url = await tileTemplate();
     const x0 = Math.floor(lon2x(b[0])), x1 = Math.floor(lon2x(b[2])), y0 = Math.floor(lat2y(b[3])), y1 = Math.floor(lat2y(b[1]));
@@ -142,9 +143,11 @@
     const nodes = new Map(), ways = [];
     let done = 0;
     const one = async ([x, y]) => {
-      let buf = null;
-      for (let k = 0; k < 3 && !buf; k++) { try { const r = await fetch(url.replace('{z}', TZ).replace('{x}', x).replace('{y}', y)); if (r.ok) buf = await r.arrayBuffer(); else if (r.status === 404 || r.status === 204) buf = new ArrayBuffer(0); } catch (e) { await new Promise(ok => setTimeout(ok, 1500 * (k + 1))); } }
+      const tu = url.replace('{z}', TZ).replace('{x}', x).replace('{y}', y);
+      let buf = tileMem.get(tu) || null;
+      for (let k = 0; k < 3 && !buf; k++) { try { const r = await fetch(tu); if (r.ok) buf = await r.arrayBuffer(); else if (r.status === 404 || r.status === 204) buf = new ArrayBuffer(0); } catch (e) { await new Promise(ok => setTimeout(ok, 1500 * (k + 1))); } }
       if (!buf) throw new Error('Không tải được bản đồ');
+      tileMem.set(tu, buf); if (tileMem.size > 400) tileMem.delete(tileMem.keys().next().value);
       const vt = new root.VectorTile(new root.Pbf(new Uint8Array(buf))), tr = vt.layers.transportation, tn = vt.layers.transportation_name;
       const id = (X, Y) => { const ix = Math.round(X), iy = Math.round(Y), k = ix * 134217728 + iy; if (!nodes.has(k)) nodes.set(k, { type: 'node', id: k, lon: X2lon(ix), lat: Y2lat(iy) }); return k; };
       // street names: per segment, so they can be put on the matching street lines
@@ -625,6 +628,91 @@
     const list = number(absorbSmall(explode(out)));
     return { list, cuts };
   }
+  // union that survives the odd awkward piece: all at once, else one by one, leaving out a piece that will not join
+  function safeUnion(list) {
+    const L = list.filter(Boolean).map(g => T.truncate(g.type ? (g.type === 'Feature' ? g : T.feature(g)) : g, { precision: 7 }));
+    if (!L.length) return null; if (L.length === 1) return L[0];
+    try { return T.union(T.featureCollection(L)); } catch (e) {}
+    let acc = L[0];
+    for (const g of L.slice(1)) { try { acc = T.union(T.featureCollection([acc, g])) || acc; } catch (e) {} }
+    return acc;
+  }
+  // ---- a shape drawn by hand, moved onto the streets: every block whose middle is inside the shape is taken whole ----
+  const SNAP_STREETS = new RegExp('^(' + MAJOR + '|residential|unclassified|living_street|pedestrian)$');
+  async function snap(shape, say = () => {}) {
+    const f = T.feature(shape), b = T.bbox(f), pad = 0.012;
+    const box = T.bboxPolygon([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
+    const rd = await roads(box.geometry, say);
+    say('Đang bám theo đường phố', 0.6);
+    const ways = rd.minor.elements.filter(e => e.type === 'way' && SNAP_STREETS.test(e.tags.highway || ''));
+    const used = new Set(); for (const w of ways) for (const n of w.nodes) used.add(n);
+    const faces = graphFaces({ elements: [...rd.minor.elements.filter(e => e.type === 'node' && used.has(e.id)), ...ways] }, box).filter(g => T.area(g) > 300);
+    const join = list => !list.length ? null : list.length === 1 ? list[0] : (joinFaces(list) || T.union(T.featureCollection(list)));
+    // a block is taken when most of it lies inside the shape
+    const fb = T.bbox(f), near = faces.filter(g => { const gb = T.bbox(g); return !(gb[2] < fb[0] || gb[0] > fb[2] || gb[3] < fb[1] || gb[1] > fb[3]); });
+    const inside = near.filter(g => {
+      if (g.geometry.coordinates[0].every(p => T.booleanPointInPolygon(p, f))) return true;
+      try { const x = T.intersect(T.featureCollection([g, f])); return !!x && T.area(x) >= 0.5 * T.area(g); } catch (e) { return T.booleanPointInPolygon(T.pointOnFeature(g), f); }
+    });
+    const parts = [];
+    const u = join(inside); if (u) parts.push(u);
+    // where streets do not close a block (new towns, fields), lanes and paths may: use those blocks there,
+    // and only where even those are missing keep the line as drawn
+    try {
+      const fine = near.length ? T.union(T.featureCollection(near)) : null;
+      const lw = rd.minor.elements.filter(e => e.type === 'way' && roadFactor(e.tags || {}) > 0);
+      const lu = new Set(); for (const w of lw) for (const n of w.nodes) lu.add(n);
+      const lanes = graphFaces({ elements: [...rd.minor.elements.filter(e => e.type === 'node' && lu.has(e.id)), ...lw] }, box)
+        .filter(g => { const gb = T.bbox(g); return T.area(g) > 300 && !(gb[2] < fb[0] || gb[0] > fb[2] || gb[3] < fb[1] || gb[1] > fb[3]); })
+        .filter(g => !fine || !T.booleanPointInPolygon(T.pointOnFeature(g), fine));
+      for (const g of lanes) {
+        if (g.geometry.coordinates[0].every(p => T.booleanPointInPolygon(p, f))) { parts.push(g); continue; }
+        let inA = 0; try { const x = T.intersect(T.featureCollection([g, f])); inA = x ? T.area(x) : 0; } catch (e) {}
+        if (inA >= 0.5 * T.area(g)) parts.push(g);
+      }
+      const known = [fine, ...lanes].filter(Boolean);
+      const kn = safeUnion(known), rest = kn ? T.difference(T.featureCollection([f, kn])) : f;
+      if (rest) for (const g of T.flatten(rest).features) if (T.area(g) > 5000) parts.push(g);
+    } catch (e) {}
+    if (!parts.length) return null;
+    let out = safeUnion(parts); if (!out) return null;
+    out = T.feature(fillHoles(out.geometry));
+    return out.geometry;
+  }
+
+  // ---- divide ward by ward: territories never cross from one ward or commune into the next ----
+  function divideWards(prep, wards, sizes) { // wards: [{key, geom}]; sizes: {key: size}
+    const atoms = prep.atoms, n = atoms.length;
+    const feats = wards.map(w => { const f = T.feature(w.geom); f.bbox = T.bbox(f); return f; });
+    const cen = feats.map(f => T.centroid(f).geometry.coordinates);
+    const wardOf = atoms.map(a => {
+      const i = feats.findIndex(f => a.c[0] >= f.bbox[0] && a.c[0] <= f.bbox[2] && a.c[1] >= f.bbox[1] && a.c[1] <= f.bbox[3] && T.booleanPointInPolygon(a.c, f));
+      if (i >= 0) return i;
+      let best = 0, bd = Infinity; cen.forEach((c, k) => { const d = T.distance(a.c, c); if (d < bd) { bd = d; best = k; } }); return best;
+    });
+    // a ward with only a sliver inside the congregation's area joins the ward next to it
+    const { nb } = prep._adj || (prep._adj = adjacency(atoms));
+    for (let pass = 0; pass < 3; pass++) {
+      const w = wards.map(() => 0); atoms.forEach((a, i) => { w[wardOf[i]] += a.w; });
+      wards.forEach((wd, k) => {
+        const tg = SIZES[sizes[wd.key]] || SIZES.medium; if (!w[k] || w[k] >= tg * 0.4) return;
+        const share = new Map(); atoms.forEach((a, i) => { if (wardOf[i] !== k) return; for (const [j, L] of nb[i]) if (wardOf[j] !== k) share.set(wardOf[j], (share.get(wardOf[j]) || 0) + L); });
+        const to = [...share].sort((x, y) => y[1] - x[1])[0]; if (!to) return;
+        atoms.forEach((a, i) => { if (wardOf[i] === k) wardOf[i] = to[0]; });
+      });
+    }
+    const list = [], cuts = [];
+    wards.forEach((wd, k) => {
+      const idx = []; atoms.forEach((a, i) => { if (wardOf[i] === k) idx.push(i); });
+      if (!idx.length) return;
+      const sub = { atoms: idx.map(i => atoms[i]), cuts: prep.cuts, v: prep.v };
+      const r = divide(sub, sizes[wd.key] || 'medium');
+      for (const x of r.list) list.push({ ...x, ward: wd.key });
+      cuts.push(...r.cuts);
+    });
+    return { list, cuts };
+  }
+
   // streets per km² inside a polygon: used to suggest a size
   function density(prep, geom) {
     const f = T.feature(geom); let w = 0;
@@ -706,5 +794,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { snap, divideWards, joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);

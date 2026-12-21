@@ -23,7 +23,7 @@ function roadsFor(key, geom, fresh, say) {
   return job;
 }
 
-let prep = null, areas = [];
+let prep = null, areas = [], groups = null;
 onmessage = async ({ data: { id, fn, args } }) => {
   const say = (m, p, v) => postMessage({ id, say: [m, p, v] });
   try {
@@ -33,7 +33,7 @@ onmessage = async ({ data: { id, fn, args } }) => {
       await roadsFor(key, geom, false, say);
       result = { key };
     } else if (fn === 'prepare') {
-      const [list, boundary, fresh] = args;     // list: [{key, name, geom}]
+      const [list, boundary, fresh, wards] = args; // list: [{key, name, geom}] for the streets; wards: [{key, geom}] to group by
       areas = list;
       const pkey = 'prep4:' + await hash(JSON.stringify(boundary));
       const cached = !fresh && await get(pkey);
@@ -49,12 +49,16 @@ onmessage = async ({ data: { id, fn, args } }) => {
       }
       // suggest a size per area from its street density (km of street per km²)
       const suggest = {};
-      for (const a of list) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
+      for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
+      groups = wards || null;
       result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
+    } else if (fn === 'snap') {
+      result = await Geo.snap(args[0], say);
     } else if (fn === 'faces') {
       result = await Geo.adminFaces(args[0]);
     } else if (fn === 'divide') {
-      const [sizes] = args;                     // {areaKey: size}
+      const [sizes] = args;                     // {areaKey or wardKey: size}
+      if (groups) { result = Geo.divideWards(prep, groups, sizes); postMessage({ id, result }); return; }
       const feats = areas.map(a => [a.key, turf.feature(a.geom)]);
       const sizeAt = pt => { const hit = feats.find(([, f]) => turf.booleanPointInPolygon(pt, f)); return (hit && sizes[hit[0]]) || 'medium'; };
       result = Geo.divide(prep, sizeAt);
