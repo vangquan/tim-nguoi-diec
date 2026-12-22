@@ -54,13 +54,15 @@ Bot chỉ nhắn mã khu vực và tên người giữ khu vực. Bot không g�
 
 | Vai trò | Xem | Thêm, sửa người | Khu vực |
 |---|---|---|---|
-| Công bố | Tất cả | Có | Nhận, trả, báo xong |
-| Giám thị nhóm | Tất cả | Có | Nhận, trả, báo xong |
+| Công bố | Tùy cài đặt | Có | Nhận, trả, báo xong |
+| Giám thị nhóm | Tùy cài đặt | Có | Nhận, trả, báo xong |
 | Tôi tớ khu vực | Tất cả | Có | Chia, sửa, gộp, giao |
 | Giám thị công tác | Tất cả | Có | Tất cả |
 | Trưởng lão | Tất cả | Có | Xác nhận "Không có người ở" |
 | Giám thị vòng quanh | Tất cả | Không | Nhận khu vực |
 | Giám thị vòng quanh thay thế | Tất cả, chỉ đến ngày hết quyền | Không | Nhận khu vực |
+
+**Tùy cài đặt:** ban đầu, công bố và giám thị nhóm chỉ thấy người Điếc trong khu vực mình đang giữ và người do chính mình lưu. Hội đồng trưởng lão có thể cho thấy tất cả: Quản lý → Công bố thấy những ai.
 
 Quyền **quản lý** (người dùng, thùng rác, xóa theo yêu cầu, tạm khóa) do hội đồng trưởng lão giao, khi tạo link mời.
 

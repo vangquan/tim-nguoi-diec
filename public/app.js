@@ -16,7 +16,7 @@ const tt = (k, v) => esc(t(k, v));
 function setLang(l) { LANG = l; try { localStorage.setItem('tnd-lang', l); } catch (e) {} document.documentElement.lang = l; }
 const langPicker = () => `<div class="seg" style="flex-wrap:wrap">${LANGS.map(([k, n]) => `<button data-act="lang" data-v="${k}" aria-pressed="${LANG === k}" style="min-width:70px">${n}</button>`).join('')}</div>`;
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-const fmt = s => { if (!s) return ''; const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString({ vi: 'vi-VN', en: 'en-GB', ko: 'ko-KR', ja: 'ja-JP' }[LANG]); };
+const fmt = s => { if (!s) return ''; const [y, m, d] = s.slice(0, 10).split('-').map(Number); return (s.length > 10 ? new Date(s) : new Date(y, m - 1, d)).toLocaleDateString({ vi: 'vi-VN', en: 'en-GB', ko: 'ko-KR', ja: 'ja-JP' }[LANG]); };
 const daysSince = s => s ? Math.round((Date.now() - new Date(s.slice(0, 10) + 'T12:00').getTime()) / 864e5) : 9999;
 const TC = ['#0A60D0', '#E07A00', '#7A49C9', '#248A3D', '#C2185B', '#00838F'];
 const ST_ = { none: ['Chưa ai đi', '#8E8E93'], going: ['Đang đi', '#C46A00'], done: ['Đã tìm hết', '#248A3D'], empty: ['Không có người ở', '#6E6E73'], emptyPending: ['Chờ trưởng lão xác nhận', '#6E6E73'] };
@@ -31,13 +31,21 @@ let D = null;
 let TOK = null; // session inside Telegram, kept in memory only
 async function tgLogin() { const r = await api('POST', '/tg/login', { initData: TG.initData, lang: LANG }, true); TOK = r.token || null; return r; }
 async function api(method, path, body, plain) {
-  let r;
-  try { r = await fetch('/api' + path, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(TOK && !plain ? { authorization: 'Bearer ' + TOK } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
-  catch (e) { const x = new Error(t('Chưa có mạng')); x.offline = true; throw x; }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const x = new Error(t(j.error || 'Lỗi {n}', { n: r.status })); x.status = r.status; throw x; }
+  // A weak signal must end in "no network", never in a screen that waits for ever.
+  const stop = new AbortController(), tm = setTimeout(() => stop.abort(), path === '/territories' ? 90000 : 25000);
+  let r, j;
+  try {
+    r = await fetch('/api' + path, { method, signal: stop.signal, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(TOK && !plain ? { authorization: 'Bearer ' + TOK } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+    j = await r.json().catch(e => { if (stop.signal.aborted || r.ok) throw e; return {}; });
+  } catch (e) { const x = new Error(t('Chưa có mạng')); x.offline = true; throw x; }
+  finally { clearTimeout(tm); }
+  if (r.status === 401 && TOK && !plain) { TOK = null; const l = await tgLogin().catch(() => ({})); if (l.token) return api(method, path, body); }
+  if (!r.ok) { const x = new Error(t(j.error || 'Lỗi {n}', { n: r.status })); x.status = r.status; x.data = j; throw x; }
   return j;
 }
+const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+// After something was saved: a failed refresh is not a failed save.
+const reload = () => load().catch(() => {});
 async function load() { D = await api('GET', '/state'); index(); }
 let byId = {}, terrById = {}, visitsBy = {};
 function index() {
@@ -64,18 +72,38 @@ function bestTime(p) {
 // ---------- offline queue (new people and visits) ----------
 const QK = 'tnd-queue';
 const queue = () => { try { return JSON.parse(localStorage.getItem(QK)) || []; } catch (e) { return []; } };
-const setQueue = q => { try { localStorage.setItem(QK, JSON.stringify(q)); } catch (e) {} };
+const setQueue = q => { try { localStorage.setItem(QK, JSON.stringify(q)); return true; } catch (e) { return false; } };
+// Each item carries its own id, so sending it twice never saves it twice.
 async function send(method, path, body) {
+  body = { id: newId(), ...body };
   try { return await api(method, path, body); }
-  catch (e) { if (!e.offline) throw e; setQueue([...queue(), { method, path, body }]); toast(t('Chưa có mạng. App sẽ tự gửi khi có mạng.')); return { queued: true }; }
+  catch (e) {
+    if (!e.offline) throw e;
+    if (!setQueue([...queue(), { method, path, body: { ...body, sure: true } }])) throw new Error(t('Chưa có mạng và máy hết chỗ để giữ tạm. Xin đừng đóng app, thử lưu lại khi có mạng.'));
+    toast(t('Chưa có mạng. App sẽ tự gửi khi có mạng.')); return { queued: true };
+  }
 }
+let flushing = false;
 async function flush() {
-  const q = queue(); if (!q.length) return;
-  const left = [];
-  for (const x of q) { try { await api(x.method, x.path, x.body); } catch (e) { if (e.offline) left.push(x); } }
-  setQueue(left);
-  if (left.length < q.length) { await load(); render(); toast(t('Đã gửi {n} mục đang chờ', { n: q.length - left.length })); }
+  if (flushing || !D || !queue().length) return;
+  flushing = true; let n = 0;
+  try {
+    for (const x of queue()) {
+      try { await api(x.method, x.path, x.body); n++; }
+      catch (e) { if (e.status === 400 || e.status === 404) { toast(t('Một mục không gửi được: {e}', { e: e.message })); } else break; } // anything else may work later, so keep it
+      setQueue(queue().filter(y => JSON.stringify(y) !== JSON.stringify(x)));
+    }
+    if (n) { await reload(); if (idle()) render(); toast(t('Đã gửi {n} mục đang chờ', { n })); }
+  } finally { flushing = false; }
 }
+// Screens where a redraw would throw away what someone is typing or drawing.
+const idle = () => !['new', 'map', 'setupTerr', 'editTerr'].includes(stack[stack.length - 1][0]) && !$('#sheetroot').innerHTML;
+let fresh = Date.now();
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !D || Date.now() - fresh < 30000 || !idle()) return;
+  fresh = Date.now(); const y = scrollY; try { await load(); } catch (e) { return; }
+  if (idle()) { render(); scrollTo(0, y); }
+});
 addEventListener('online', flush); setInterval(flush, 30000);
 
 // ---------- location ----------
@@ -290,20 +318,24 @@ MOUNT.new = () => {
   m.on('moveend', () => { const c = m.getCenter(); F.lng = +c.lng.toFixed(6); F.lat = +c.lat.toFixed(6); $('#pickt').innerHTML = pickTxt(terrAt([F.lng, F.lat])); });
 };
 function readForm() { if (!F) return; for (const [k, id] of [['name', 'fname'], ['birth', 'fbirth'], ['age', 'fage'], ['note', 'fnote'], ['with_id', 'fwith']]) { const e = document.getElementById(id); if (e) F[k] = e.value; } }
-async function savePerson() {
+async function savePerson(sure) {
   const f = F;
-  const body = { name: f.met ? f.name.trim() : '', gender: f.gender, deaf: f.met ? f.deaf : true, met: f.met, birth: f.birth || null, age: f.age || null, sign: f.sign, note: f.note.trim(), lat: f.lat, lng: f.lng, with_id: f.with_id || null };
+  f.cid ||= newId();
+  const body = { id: f.cid, name: f.met ? f.name.trim() : '', gender: f.gender, deaf: f.met ? f.deaf : true, met: f.met, birth: f.birth || null, age: f.age || null, sign: f.sign, note: f.note.trim(), lat: f.lat, lng: f.lng, with_id: f.with_id || null, sure: !!sure };
   if (f.photo) body.photo = f.photo;
   busy();
   try {
-    if (f.id) { await api('PUT', '/people/' + f.id, body); await load(); F = null; closeSheet(); stack.pop(); render(); toast(t('Đã lưu thay đổi')); return; }
+    if (f.id) { await api('PUT', '/people/' + f.id, body); await reload(); F = null; closeSheet(); stack.pop(); render(); toast(t('Đã lưu thay đổi')); return; }
     const r = await send('POST', '/people', body);
     closeSheet(); F = null; stack.pop();
     if (r.queued) { render(); return; }
-    if (body.with_id) await api('PUT', '/people/' + body.with_id, { with_id: r.ids[0] }).catch(() => {});
-    await load(); stack.push(['person', r.ids[0]]); render();
+    await reload(); if (byId[r.ids[0]]) stack.push(['person', r.ids[0]]); render();
     toast(t('Đã lưu {n}', { n: body.name || t('người mới') }), () => api('POST', '/people/' + r.ids[0] + '/trash'));
-  } catch (e) { closeSheet(); toast(e.message); }
+  } catch (e) {
+    const d = e.data;
+    if (e.status === 409 && d?.near != null) { sheet(`<h2>${tt('Có thể đã có người này')}</h2><div>${tt('Đã có một người được lưu cách đây {n} m.', { n: d.near })} ${d.holder ? tt('Xin hỏi {u}, người đang giữ khu vực {k}, trước khi lưu.', { u: d.holder, k: d.num }) : tt('Xin hỏi người phụ trách khu vực trước khi lưu.')}</div><div class="grid2"><button class="btn" data-act="x">${tt('Để sau')}</button><button class="btn pri" data-act="saveany">${tt('Vẫn lưu người mới')}</button></div>`); return; }
+    closeSheet(); toast(e.message);
+  }
 }
 
 // ----- territories -----
@@ -333,7 +365,7 @@ V.terr = id => {
   ${canTake && (x.status === 'none' || x.status === 'done') ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}">${ic('flag')}${tt('Nhận khu vực này')}</button>` : ''}
   ${mine ? `<div class="grid2"><button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Trả lại')}</button><button class="btn grn" data-act="done" data-id="${x.id}">${ic('circle-check')}${tt('Đã tìm hết')}</button></div>` : ''}
   ${D.me.assign && ['none', 'done', 'going'].includes(x.status) ? `<div class="${x.status === 'going' && !mine ? 'grid2' : ''}" style="${x.status === 'going' && !mine ? '' : 'display:grid'}">${x.status === 'going' && !mine ? `<button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Lấy lại')}</button>` : ''}<button class="btn" data-act="assign" data-id="${x.id}">${ic('user-plus')}${x.status === 'going' ? tt('Chuyển người khác') : tt('Giao cho một người')}</button></div>` : ''}
-  <div class="grp">${tt('{n} người trong khu vực này', { n: ppl.length })}</div><div class="card">${ppl.map(row).join('') || `<div class="row s">${tt('Chưa có ai.')}</div>`}</div>
+  <div class="grp">${tt('{n} người trong khu vực này', { n: Math.max(x.n || 0, ppl.length) })}</div><div class="card">${ppl.map(row).join('')}${(x.n || 0) > ppl.length ? `<div class="row s">${x.status === 'going' ? tt('Người đang giữ khu vực thấy được chi tiết. Muốn đi thăm, xin hỏi {u}.', { u: x.by_user }) : tt('Nhận khu vực này để thấy chi tiết.')}</div>` : ppl.length ? '' : `<div class="row s">${tt('Chưa có ai.')}</div>`}</div>
   ${histHTML(x)}
   <div class="note">${tt('Nhà ở bên nào của đường ranh giới thì thuộc khu vực bên đó. Nhà trong hẻm thuộc khu vực nơi đầu hẻm.')}</div></div>`;
 };
@@ -361,6 +393,7 @@ V.admin = () => {
   ${D.me.admin ? `<div class="grp">${tt('Người dùng')}</div><div class="card">${D.users.map(u => `<div class="row"><span class="av" style="background:#8E8E93;width:40px;height:40px">${esc((u.name.split(' ').pop() || '?')[0])}</span><span class="tx"><b>${esc(u.name)}</b><div class="s">${tt(u.roleName)}${u.admin ? ' · ' + tt('quản lý') : ''}${D.tg ? ' · ' + (u.tg ? tt('đã vào Telegram') : tt('chưa vào Telegram')) : ''}${u.until ? ' · ' + tt('hết quyền sau {d}', { d: fmt(u.until) }) : ''}</div></span><button class="btn" data-act="euser" data-id="${u.id}" style="min-height:44px;font-size:15px">${ic('pencil')}${tt('Sửa quyền')}</button></div>`).join('')}<button class="row" data-act="invuser" style="color:var(--blue)">${ic('plus')}<span class="tx"><b>${tt('Mời người dùng mới')}</b></span></button>${D.invites ? `<button class="row" data-act="noinv">${ic('x')}<span class="tx"><b>${tt('Hủy {n} link mời chưa dùng', { n: D.invites })}</b><div class="s">${tt('Khi gửi nhầm người hoặc nghi link bị lộ')}</div></span></button>` : ''}</div>
   <div class="grp">${tt('Chiến dịch mời')}</div><div class="card">${arow('camp', 'mail', S.campaign ? tt('Đang mời dự {n}', { n: S.campaign.name }) : tt('Không có chiến dịch'), S.campaign ? tt('Bấm để kết thúc') : tt('Bấm để bắt đầu'))}</div>
   <div class="grp">${tt('Nhắc thăm lại')}</div><div class="card">${arow('remind', 'bell', S.remind ? tt('Đang bật') : tt('Đang tắt'), tt('Màn hình chính báo người đã hơn 60 ngày chưa ai thăm'))}</div>
+  <div class="grp">${tt('Công bố thấy những ai')}</div><div class="card">${arow('openp', S.openPeople ? 'users' : 'lock', S.openPeople ? tt('Thấy tất cả người Điếc đã lưu') : tt('Chỉ thấy người trong khu vực mình giữ'), S.openPeople ? tt('Bấm để giới hạn lại') : tt('Và người do chính mình lưu. Bấm để cho thấy tất cả.'))}</div><div class="note">${tt('Hội đồng trưởng lão quyết định. Áp dụng cho công bố và giám thị nhóm.')}</div>
   <div class="grp">${tt('Đã xóa gần đây')}</div><div class="card">${trash.map(p => `<div class="row">${av(p, 36)}<span class="tx"><b>${esc(pName(p))}</b><div class="s">${tt('Xóa {d}', { d: fmt(p.deleted_at) })}</div></span><button class="btn" data-act="restore" data-id="${p.id}" style="min-height:44px;font-size:15px">${ic('rotate-ccw')}${tt('Khôi phục')}</button></div>`).join('') || `<div class="row s">${tt('Thùng rác trống.')}</div>`}</div>
   <div class="grp">${tt('Dữ liệu mẫu để trình diễn')}</div><div class="card">${arow('demo', 'sparkles', tt('Tạo người mẫu'), tt('Tên và thông tin giả, đặt ngẫu nhiên trong các khu vực thật'))}${demoN ? arow('undemo', 'trash-2', tt('Xóa {n} người mẫu', { n: demoN }), tt('Làm trước khi bắt đầu dùng thật'), 'style="color:var(--red)"') : ''}</div>` : ''}
   ${D.me.lock ? `<div class="grp">${tt('An toàn')}</div><div class="card">${arow('lock', S.locked ? 'lock-open' : 'lock', S.locked ? tt('Mở khóa app') : tt('Tạm khóa app'), S.locked ? tt('App đang khóa với mọi người trừ trưởng lão') : tt('Dùng khi mất điện thoại hoặc có vấn đề'), 'style="color:var(--red)"')}${D.me.admin ? `<button class="row" data-act="backup">${ic('download')}<span class="tx"><b>${tt('Tải bản sao lưu')}</b><div class="s">${tt('Một tệp chứa toàn bộ dữ liệu')}</div></span></button>` : ''}</div>` : ''}
@@ -906,8 +939,8 @@ async function makeDemo(n) {
 // ================= actions =================
 const roleOpts = keys => keys.map(k => `<option value="${k}">${tt(D.roles[k])}</option>`).join('');
 const RDESC = {
-  pub: 'Xem tất cả, lưu và sửa người, ghi lần thăm, nhận khu vực.', group: 'Giống công bố.', terr: 'Như công bố, thêm chia, sửa và giao khu vực.',
-  so: 'Như tôi tớ khu vực, thêm xác nhận nơi không có người ở và tạm khóa app.', elder: 'Như công bố, thêm xác nhận nơi không có người ở và tạm khóa app.',
+  pub: 'Nhận khu vực, lưu và sửa người, ghi lần thăm. Thấy những ai thì tùy cài đặt trong Quản lý.', group: 'Giống công bố.', terr: 'Thấy tất cả. Như công bố, thêm chia, sửa và giao khu vực.',
+  so: 'Như tôi tớ khu vực, thêm xác nhận nơi không có người ở và tạm khóa app.', elder: 'Thấy tất cả. Như công bố, thêm xác nhận nơi không có người ở và tạm khóa app.',
   co: 'Xem tất cả và nhận khu vực. Không sửa thông tin người.', subco: 'Giống giám thị vòng quanh, chỉ đến ngày hết quyền.',
 };
 const A = {
@@ -925,7 +958,7 @@ const A = {
     if (near) { sheet(`<h2>${tt('Có phải người này không?')}</h2><div style="color:var(--sub)">${tt('Đã có một người được lưu cách đây {n} m.', { n: Math.round(km([near.lng, near.lat], [f.lng, f.lat]) * 1000) })}</div><div class="card">${row(near)}</div><div class="grid2"><button class="btn" data-act="dupnew">${tt('Không, lưu người mới')}</button><button class="btn pri" data-act="dupopen" data-id="${near.id}">${tt('Đúng, mở người này')}</button></div>`); return; }
     savePerson();
   },
-  dupnew: () => { closeSheet(); savePerson(); },
+  dupnew: () => { closeSheet(); savePerson(); }, saveany: () => savePerson(true),
   dupopen: (e, el) => { closeSheet(); F = null; stack.pop(); go('person', el.dataset.id); },
   tact: async (e, el) => {
     const x = terrById[el.dataset.id], prev = { status: x.status, by_id: x.by_id, status_date: x.status_date, given_by: x.given_by }, a = el.dataset.a;
@@ -951,7 +984,7 @@ const A = {
   done: (e, el) => { const x = terrById[el.dataset.id]; sheet(`<h2 style="text-align:center">${tt('Đã tìm hết khu vực {n}?', { n: x.num })}</h2><div class="grid2"><button class="btn" data-act="x">${tt('Chưa')}</button><button class="btn grn" data-act="dodone" data-id="${x.id}" data-a="done">${ic('check')}${tt('Đã tìm hết')}</button></div><button class="card row" data-act="dodone" data-id="${x.id}" data-a="empty" style="border-radius:16px">${ic('house')}<span class="tx"><b>${tt('Chỗ này không có người ở')}</b><div class="s">${tt('Toàn ruộng hoặc đất trống · trưởng lão sẽ xác nhận')}</div></span></button>`); },
   dodone: async (e, el) => { await api('POST', `/territories/${el.dataset.id}/act`, { a: el.dataset.a }); closeSheet(); await load(); render(); toast(el.dataset.a === 'empty' ? t('Đã báo trưởng lão') : t('Cảm ơn! Khu vực đã xong')); },
   visit: (e, el) => sheet(`<h2>${tt('Ghi lần thăm')}</h2><div class="grp" style="margin:0">${tt('Ai đi thăm?')}</div><select class="field" id="vby">${[meName(), ...D.users.map(u => u.name).filter(n => n !== meName())].map(n => `<option value="${esc(n)}">${esc(n === meName() ? t('Tôi') : n)}</option>`).join('')}</select><div class="grp" style="margin:0">${tt('Kết quả')}</div><button class="btn grn" data-act="dovisit" data-id="${el.dataset.id}" data-r="met">${ic('circle-check')}${tt('Đã gặp')}</button><button class="btn" data-act="dovisit" data-id="${el.dataset.id}" data-r="away">${ic('house')}${tt('Không có ở nhà')}</button><button class="btn red" data-act="dovisit" data-id="${el.dataset.id}" data-r="no">${ic('x')}${tt('Không muốn được thăm nữa')}</button>`),
-  dovisit: async (e, el) => { const by = $('#vby').value; closeSheet(); const r = await send('POST', `/people/${el.dataset.id}/visit`, { res: el.dataset.r, by, d: today() }); if (r.queued) { render(); return; } await load(); render(); toast(t('Đã ghi lần thăm'), () => api('DELETE', '/visits/' + r.id)); },
+  dovisit: async (e, el) => { const by = $('#vby').value; closeSheet(); const r = await send('POST', `/people/${el.dataset.id}/visit`, { res: el.dataset.r, by, d: today() }); if (r.queued) { render(); return; } await reload(); render(); toast(t('Đã ghi lần thăm'), () => api('DELETE', '/visits/' + r.id)); },
   invite: async (e, el) => { const p = byId[el.dataset.id]; await api('PUT', '/people/' + p.id, { invited: !p.invited }); await load(); render(); toast(!p.invited ? t('Đã đánh dấu đã mời') : t('Đã bỏ đánh dấu'), () => api('PUT', '/people/' + p.id, { invited: p.invited })); },
   trash: async (e, el) => { const id = el.dataset.id; await api('POST', `/people/${id}/trash`); await load(); back(); toast(t('Đã chuyển vào thùng rác'), () => api('POST', `/people/${id}/restore`)); },
   restore: async (e, el) => { await api('POST', `/people/${el.dataset.id}/restore`); await load(); render(); toast(t('Đã khôi phục')); },
@@ -975,6 +1008,8 @@ const A = {
   copy: async (e, el) => { try { await navigator.clipboard.writeText(el.dataset.v); toast(t('Đã chép')); } catch (x) { $('#ilink')?.select(); toast(t('Hãy chọn và chép link')); } },
   camp: async () => { if (D.settings.campaign) { await api('PUT', '/settings', { campaign: null }); await load(); render(); toast(t('Đã kết thúc chiến dịch')); return; } sheet(`<h2>${tt('Bắt đầu chiến dịch mời')}</h2><input class="field" id="cname" value="${tt('Lễ Tưởng Niệm')}"><div class="note">${tt('Mọi người sẽ được đánh dấu lại từ đầu là "chưa mời".')}</div><button class="btn pri" data-act="docamp">${ic('mail')}${tt('Bắt đầu')}</button>`); },
   docamp: async () => { await api('PUT', '/settings', { campaign: { name: $('#cname').value || t('Lễ Tưởng Niệm') } }); closeSheet(); await load(); render(); toast(t('Đã bắt đầu chiến dịch mời')); },
+  openp: (e, el) => D.settings.openPeople ? A.doopenp() : sheet(`<h2>${tt('Cho công bố thấy tất cả?')}</h2><div>${tt('Mọi công bố sẽ thấy tên, hình, chỗ ở và ghi chú của tất cả người Điếc đã lưu. Tiện khi đi thăm, nhưng một điện thoại bị lộ là lộ hết.')}</div><div class="grid2"><button class="btn" data-act="x">${tt('Để sau')}</button><button class="btn pri" data-act="doopenp">${tt('Cho thấy tất cả')}</button></div>`),
+  doopenp: async () => { await api('PUT', '/settings', { openPeople: !D.settings.openPeople }); closeSheet(); await load(); render(); toast(D.settings.openPeople ? t('Công bố thấy tất cả') : t('Công bố chỉ thấy người trong khu vực mình giữ')); },
   remind: async () => { await api('PUT', '/settings', { remind: !D.settings.remind }); await load(); render(); },
   lock: async () => { await api('PUT', '/settings', { locked: !D.settings.locked }); await load(); render(); toast(D.settings.locked ? t('Đã tạm khóa app với mọi người trừ trưởng lão') : t('Đã mở khóa app')); },
   demo: () => sheet(`<h2>${tt('Tạo người mẫu')}</h2><div>${tt('App tạo người giả với tên, tuổi, ghi chú và lần thăm giả, đặt ngẫu nhiên trong các khu vực. Dùng để trình diễn; xóa bằng một nút.')}</div><div class="grp" style="margin:0">${tt('Bao nhiêu người?')}</div><select class="field" id="dn"><option>30</option><option selected>60</option><option>120</option></select><button class="btn pri" data-act="dodemo">${ic('sparkles')}${tt('Tạo')}</button>`),
