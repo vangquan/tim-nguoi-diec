@@ -35,7 +35,7 @@ onmessage = async ({ data: { id, fn, args } }) => {
     } else if (fn === 'prepare') {
       const [list, boundary, fresh, wards] = args; // list: [{key, name, geom}] for the streets; wards: [{key, geom}] to group by
       areas = list;
-      const pkey = 'prep5:' + await hash(JSON.stringify(boundary));
+      const pkey = 'prep6:' + await hash(JSON.stringify(boundary));
       const cached = !fresh && await get(pkey);
       if (cached && cached.prep && cached.prep.v === 5 && Date.now() - cached.at < KEEP) prep = cached.prep;
       else {
@@ -49,7 +49,7 @@ onmessage = async ({ data: { id, fn, args } }) => {
       }
       // suggest a size per area from how many minutes of asking there are per km²: far-apart hamlets get longer outings
       const suggest = {};
-      for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 45 ? 'medium' : 'large'; }
+      for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 30 ? 'medium' : 'large'; }
       groups = wards || null;
       result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, min: prep.min, suggest };
     } else if (fn === 'stroke' || fn === 'toRoads' || fn === 'sides' || fn === 'warm') {

@@ -46,10 +46,12 @@
     return out;
   }
   // which ward or commune is at this point (used to name an outline the map already shows)
-  async function areaAt(pt, prio = 0) {
-    const e = await nominatim('reverse', { lat: pt[1].toFixed(6), lon: pt[0].toFixed(6), zoom: 12, extratags: 1 }, prio);
-    if (!e || e.osm_type !== 'relation') return null;
-    return { id: String(e.osm_id), name: e.name || (e.display_name || '').split(',')[0], level: +((e.extratags || {}).admin_level) || 0, parent: parentOf(e) };
+  async function areaAt(pt, prio = 0) { // zoom 10 gives the ward or commune; closer in it can answer with a hamlet inside it
+    for (const zoom of [10, 11]) {
+      const e = await nominatim('reverse', { lat: pt[1].toFixed(6), lon: pt[0].toFixed(6), zoom, extratags: 1 }, prio), lv = e && +((e.extratags || {}).admin_level) || 0;
+      if (e && e.osm_type === 'relation' && lv >= 5 && lv <= 8) return { id: String(e.osm_id), name: e.name || (e.display_name || '').split(',')[0], level: lv, parent: parentOf(e) };
+    }
+    return null;
   }
 
   // ---- ward and commune outlines straight from the map tiles: shown at once, named afterwards ----
@@ -328,10 +330,12 @@
     try { return polys.length === 1 ? T.polygon(polys[0]) : T.multiPolygon(polys); } catch (e) { return null; }
   }
   function clipCells(cells, area) {
-    const out = [];
+    const out = [], TOL = 0.000012, rings = area.geometry.type === 'Polygon' ? area.geometry.coordinates : area.geometry.coordinates.flat();
+    // inside, or on the edge within about a metre (crossings are rounded, so a corner can sit a hair outside)
+    const inOrOn = p => { if (T.booleanPointInPolygon(p, area)) return true; for (const r of rings) for (let j = 1; j < r.length; j++) { const a = r[j - 1], b = r[j]; if (p[0] < Math.min(a[0], b[0]) - TOL || p[0] > Math.max(a[0], b[0]) + TOL || p[1] < Math.min(a[1], b[1]) - TOL || p[1] > Math.max(a[1], b[1]) + TOL) continue; const vx = b[0] - a[0], vy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / (vx * vx + vy * vy || 1))); if (Math.abs(p[0] - a[0] - t * vx) < TOL && Math.abs(p[1] - a[1] - t * vy) < TOL) return true; } return false; };
     for (const c of cells) {
       // most faces lie inside already: skip the costly clipping for them
-      if (c.geometry.coordinates[0].every(p => T.booleanPointInPolygon(p, area))) { if (T.area(c) > 200) { c.properties = { names: c.properties.names }; out.push(c); } continue; }
+      if (c.geometry.coordinates[0].every(inOrOn)) { if (T.area(c) > 200) { c.properties = { names: c.properties.names }; out.push(c); } continue; }
       let x = null;
       try { x = T.intersect(T.featureCollection([c, area])); } catch (e) { continue; }
       if (!x) continue;
@@ -339,7 +343,7 @@
     }
     const A = T.area(area), sum = out.reduce((a, g) => a + T.area(g), 0);
     // overlapping faces (should be rare once crossings are joined): trim each face by the ones before it
-    if (sum > A + 5) {
+    if (sum > A * 1.002 + 50) {
       out.sort((a, b) => T.area(a) - T.area(b));
       const keep = []; let acc = null;
       for (const g of out) {
@@ -542,7 +546,7 @@
   }
 
   // ---- step 2 (fast, repeatable): group the blocks into territories worth one outing ----
-  const SIZES = { small: 90, medium: 150, large: 240 }; // minutes
+  const SIZES = { small: 120, medium: 180, large: 270 }; // minutes
   function adjacency(atoms) {
     const owners = new Map();
     atoms.forEach((a, i) => { for (const ring of a.geom.coordinates) for (let j = 1; j < ring.length; j++) { const k = ek(ring[j - 1], ring[j]); const o = owners.get(k); if (o) o.push(i); else owners.set(k, [i]); } });
@@ -554,30 +558,34 @@
     return { nb, owners };
   }
   // split a connected set of blocks into k parts: equal work, short borders, borders on main roads rather than through lanes
+  const CUT = 1.8;
   function partition(all, idx, k, link, xy) {
     const lab = new Map(idx.map(i => [i, 0])), W = i => all[i].w;
     const comps = (set, wet) => { const left = new Set(set), out = []; while (left.size) { const s = left.values().next().value, st = [s], c = [s]; left.delete(s); while (st.length) { const a = st.pop(); for (const [j, e] of link[a]) if (left.has(j) && (e.dry || wet)) { left.delete(j); st.push(j); c.push(j); } } out.push(c); } return out; };
     const sum = l => l.reduce((a, i) => a + W(i), 0);
-    const At = idx.reduce((a, i) => a + all[i].A, 0), per = 4 * Math.sqrt(At / k), Wt = sum(idx) / k || 1;
+    const At = idx.reduce((a, i) => a + all[i].A, 0), per = 4 * Math.sqrt(At / k), Wt = sum(idx) / k || 1, R2 = At / k / Math.PI, mass = i => (W(i) / Wt + all[i].A / (At / k)) / 2;
     const refine = (groups, goal, rounds) => { // move blocks at the edge while that makes the whole better
       const w = new Map(), cnt = new Map(); for (const i of idx) if (groups.has(lab.get(i))) { const g = lab.get(i); w.set(g, (w.get(g) || 0) + W(i)); cnt.set(g, (cnt.get(g) || 0) + 1); }
+      const M = new Map(); for (const i of idx) if (groups.has(lab.get(i))) { const g = lab.get(i), m = M.get(g) || [0, 0, 0], A = mass(i); m[0] += xy[i][0] * A; m[1] += xy[i][1] * A; m[2] += A; M.set(g, m); }
+      const off = (i, g) => { const m = M.get(g); return m && m[2] ? ((xy[i][0] - m[0] / m[2]) ** 2 + (xy[i][1] - m[1] / m[2]) ** 2) / R2 : 0; }, shift = (i, g, d) => { const m = M.get(g) || [0, 0, 0], A = mass(i) * d; m[0] += xy[i][0] * A; m[1] += xy[i][1] * A; m[2] += A; M.set(g, m); };
       const own = i => groups.has(lab.get(i)), cost = (g, v) => 2.2 * ((v - goal(g)) / Wt) ** 2;
       for (let r = 0; r < rounds; r++) {
         let moved = 0;
         for (const i of idx) {
           if (!own(i)) continue; const a = lab.get(i); if (cnt.get(a) < 2) continue;
           const to = new Map(); let stay = 0; for (const [j, e] of link[i]) { if (!lab.has(j)) continue; const g = lab.get(j); if (g === a) stay += e.cost; else if (groups.has(g)) { const t = to.get(g) || { c: 0, dry: false }; t.c += e.cost; t.dry ||= e.dry; to.set(g, t); } }
-          let best = null, bd = -0.002; for (const [g, t] of to) { if (!t.dry) continue; const d = cost(a, w.get(a) - W(i)) + cost(g, w.get(g) + W(i)) - cost(a, w.get(a)) - cost(g, w.get(g)) + (stay - t.c) / per * 1.1; if (d < bd) { bd = d; best = g; } }
+          let best = null, bd = -0.002; for (const [g, t] of to) { if (!t.dry) continue; const d = cost(a, w.get(a) - W(i)) + cost(g, w.get(g) + W(i)) - cost(a, w.get(a)) - cost(g, w.get(g)) + (stay - t.c) / per * CUT + 0.55 * mass(i) * (off(i, g) - off(i, a)); if (d < bd) { bd = d; best = g; } }
           if (best === null) continue;
           // the group left behind must stay in one piece
           const near = [...link[i]].filter(([j, e]) => lab.get(j) === a && e.dry).map(x => x[0]);
           if (near.length > 1) { const seen = new Set([near[0]]), st = [near[0]], want = new Set(near); want.delete(near[0]); while (st.length && want.size) { const x = st.pop(); for (const [j, e] of link[x]) if (e.dry && j !== i && !seen.has(j) && lab.get(j) === a) { seen.add(j); want.delete(j); st.push(j); } } if (want.size) continue; } else if (!near.length && cnt.get(a) > 1 && W(i) > 0) { /* already apart: may go */ }
-          lab.set(i, best); w.set(a, w.get(a) - W(i)); w.set(best, w.get(best) + W(i)); cnt.set(a, cnt.get(a) - 1); cnt.set(best, cnt.get(best) + 1); moved++;
+          lab.set(i, best); shift(i, a, -1); shift(i, best, 1); w.set(a, w.get(a) - W(i)); w.set(best, w.get(best) + W(i)); cnt.set(a, cnt.get(a) - 1); cnt.set(best, cnt.get(best) + 1); moved++;
         }
         if (!moved) break;
       }
       return w;
     };
+    const spread = (set, g, h) => { let t = 0; for (const x of [g, h]) { const l = set.filter(i => lab.get(i) === x); let a = 0, b = 0, m = 0; for (const i of l) { a += xy[i][0] * mass(i); b += xy[i][1] * mass(i); m += mass(i); } if (m) for (const i of l) t += mass(i) * ((xy[i][0] - a / m) ** 2 + (xy[i][1] - b / m) ** 2) / R2; } return t / k; };
     let next = 1;
     const halve = (set, g, k) => {
       if (k < 2 || set.length < 2) return; const k1 = k >> 1, w = sum(set), goal = w * k1 / k, g2 = next++;
@@ -591,7 +599,7 @@
           const ws = refine(new Set([g, g2]), h => h === g ? goal : w - goal, 12);
           let cut = 0; for (const i of set) if (lab.get(i) === g) for (const [j, e] of link[i]) if (lab.get(j) === g2) cut += e.cost;
           const parts = comps(set.filter(i => lab.get(i) === g)).length + comps(set.filter(i => lab.get(i) === g2)).length - 2;
-          const sc = 2.2 * 2 * (((ws.get(g) || 0) - goal) / Wt / Math.max(1, k1)) ** 2 + cut / per * 1.1 + parts * 0.6; if (sc < bs) { bs = sc; best = new Map(set.map(i => [i, lab.get(i)])); }
+          const sc = 2.2 * 2 * (((ws.get(g) || 0) - goal) / Wt / Math.max(1, k1)) ** 2 + cut / per * CUT + parts * 0.6 + 0.35 * spread(set, g, g2); if (sc < bs) { bs = sc; best = new Map(set.map(i => [i, lab.get(i)])); }
         }
       }
       for (const [i, l] of best) lab.set(i, l);
@@ -601,6 +609,7 @@
     refine(new Set(lab.values()), () => Wt, 30);
     return lab;
   }
+  const partsFor = (w, tg) => { let n = 1; while (w / n > tg * (n === 1 ? 1.3 : 1.2)) n++; return n; };
   function divideWards(prep, wards, sizes) { // wards: [{key, geom}]; sizes: {key: size}
     const atoms = prep.atoms, link = prep.link, feats = wards.map(w => { const f = T.feature(w.geom); f.bbox = T.bbox(f); return f; });
     const cen = feats.map(f => T.centroid(f).geometry.coordinates), P0 = flat(atoms[0].c), xy = atoms.map(a => P0.to(a.c)), sizeOf = k => SIZES[sizes[wards[k].key]] || SIZES.medium;
@@ -626,7 +635,7 @@
       const wt = c => c.reduce((a, i) => a + atoms[i].w, 0), tg = sizeOf(k); cs.sort((a, b) => wt(b) - wt(a));
       for (let i = cs.length - 1; i > 0; i--) if (wt(cs[i]) < tg * 0.5) { const set = new Set(cs[i]), sh = cs.slice(0, i).map(c => { let L = 0; for (const x of c) for (const [j, e] of link[x]) if (set.has(j)) L += e.L; return L; }), m = sh.indexOf(Math.max(...sh)); if (sh[m] > 0) { cs[m].push(...cs[i]); cs.splice(i, 1); } }
       for (const c of cs) {
-        const w = wt(c), n = Math.max(1, Math.round(w / tg)), l = partition(atoms, c, n, link, xy), by = new Map();
+        const w = wt(c), n = partsFor(w, tg), l = partition(atoms, c, n, link, xy), by = new Map();
         for (const [i, g] of l) { (by.get(g) || by.set(g, []).get(g)).push(i); lab[i] = gid + g; } gid += n + 1;
         for (const ids of by.values()) {
           const names = {}; for (const i of ids) for (const [q, v] of Object.entries(atoms[i].names || {})) names[q] = (names[q] || 0) + v;
@@ -671,6 +680,7 @@
   };
 
   // merge pieces holding less than half the target into the lightest touching neighbour (edge contact only)
+  const rim = g => T.length(T.polygonToLine(T.feature({ type: 'Polygon', coordinates: [g.coordinates[0]] })), { units: 'meters' });
   function absorbSmall(list) {
     const it = list.map(t => ({ ...t, b: T.bbox(T.feature(t.geom)) }));
     const near = (x, y) => !(x.b[2] < y.b[0] || y.b[2] < x.b[0] || x.b[3] < y.b[1] || y.b[3] < x.b[1]);
@@ -679,13 +689,17 @@
       it.sort((a, b) => a.w - b.w);
       for (const s of it) {
         if (s.dead || s.w >= s.target * 0.5) continue;
-        const cand = it.filter(o => o !== s && !o.dead && near(s, o)).sort((a, b) => (b.ward === s.ward) - (a.ward === s.ward) || a.w - b.w);
-        for (const o of cand) {
-          if (o.w + s.w > o.target * 1.8 && s.w > s.target * 0.25) continue;
+        let best = null; const ps = rim(s.geom);
+        for (const o of it) {
+          if (o === s || o.dead || !near(s, o) || (o.w + s.w > o.target * 1.5 && s.w > s.target * 0.2)) continue;
           const g = unionPoly(o.geom, s.geom); if (!g) continue;
-          o.geom = g; o.w += s.w; o.b = T.bbox(T.feature(g));
+          const sh = (ps + rim(o.geom) - rim(g)) / 2 / ps + (o.ward === s.ward ? 0.15 : 0) - 0.4 * s.w / s.target * Math.max(0, (o.w + s.w) / o.target - 1); // share of its edge that would disappear
+          if (!best || sh > best.sh) best = { sh, o, g };
+        }
+        if (best) {
+          const { o, g } = best; o.geom = g; o.w += s.w; o.b = T.bbox(T.feature(g));
           for (const [k, v] of Object.entries(s.names || {})) o.names[k] = (o.names[k] || 0) + v;
-          s.dead = true; changed = true; break;
+          s.dead = true; changed = true;
         }
       }
       if (!changed) break;
@@ -703,7 +717,7 @@
     const w = Math.max(2, String(rows.length).length);
     return rows.map((r, i) => ({
       num: String(i + 1).padStart(w, '0'),
-      name: Object.entries(r.names || {}).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]).join(' – '),
+      name: Object.entries(r.names || {}).filter(x => !/^(đường |phố )?(ngõ xóm|đường|ngõ|ngách|xóm|nội bộ.*|đường nội bộ.*)$/i.test(x[0].trim()) && !/nội bộ/i.test(x[0])).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]).join(' – '),
       ward: r.ward,
       geom: simplify(r.geom),
     }));

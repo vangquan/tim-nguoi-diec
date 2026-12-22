@@ -339,7 +339,7 @@ function wcancel() { if (W) W.terminate(); W = null; for (const k in wJobs) { wJ
 
 let TS = null;
 const SIZE_LABEL = { small: 'Nhỏ', medium: 'Vừa', large: 'Lớn' };
-const SIZE_H = { small: 1.5, medium: 2.5, large: 4 };
+const SIZE_H = { small: 2, medium: 3, large: 4.5 };
 const hrs = h => String(Math.round(h * 2) / 2).replace('.', LANG === 'vi' ? ',' : '.');
 const SIZES3 = ['small', 'medium', 'large'];
 const fc = (f = []) => ({ type: 'FeatureCollection', features: f });
@@ -703,8 +703,8 @@ const WARDGEO = new Map(); // ward id -> exact outline
 const plain = x => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
 const short = name => (name || '').replace(/^(Phường|Xã|Đặc khu|Thị trấn|Thị xã|Quận|Huyện)\s+/i, '').trim();
 function wardCodes(wards) {
-  const saved = (D.settings && D.settings.wards) || {}, codes = {};
-  const taken = new Set(D.territories.map(x => (String(x.num).match(/^(.+)-\d+$/) || [])[1]).filter(Boolean));
+  const saved = (keeping() && D.settings && D.settings.wards) || {}, codes = {};
+  const taken = new Set((keeping() ? D.territories : []).map(x => (String(x.num).match(/^(.+)-\d+$/) || [])[1]).filter(Boolean));
   for (const [id, c] of Object.entries(saved)) if (!wards.some(w => w.key === id)) taken.add(c);
   // first letter of each word (Đ stays Đ); when two wards share them, add more letters of the last word, then the first
   const words = w => short(w.name).split(/\s+/).filter(Boolean).map(x => x[0] === 'Đ' || x[0] === 'đ' ? 'Đ' + plain(x.slice(1)).toUpperCase() : plain(x).toUpperCase());
@@ -713,11 +713,13 @@ function wardCodes(wards) {
     for (let k = 2; k < 10; k++) out.push(base + k); return out; };
   const list = wards.filter(w => !saved[w.key]);
   for (const w of wards) if (saved[w.key]) codes[w.key] = saved[w.key];
-  const bases = new Map(); for (const w of list) { const b = tries(w)[0]; bases.set(b, (bases.get(b) || 0) + 1); }
-  for (const w of list) {
-    const t0 = tries(w), clash = (bases.get(t0[0]) || 0) > 1;
-    const pick = t0.find((c, i) => (i > 0 || !clash) && !taken.has(c) && !Object.values(codes).includes(c)) || t0[t0.length - 1];
-    codes[w.key] = pick; taken.add(pick);
+  // wards that share a code: lengthen it for all of them the same way until they differ (Thường Tín TTI, Thanh Trì TTR; Từ Liêm TUL, Thanh Liệt THL)
+  const used = c => taken.has(c) || Object.values(codes).includes(c), groups = new Map(); for (const w of list) { const b = tries(w)[0]; (groups.get(b) || groups.set(b, []).get(b)).push(w); }
+  for (const [base, g] of groups) {
+    if (g.length === 1 && !used(base)) { codes[g[0].key] = base; continue; }
+    const ways = []; for (let i = 1; i < 5; i++) { ways.push(w => { const x = words(w), l = x[x.length - 1] || ''; return base + l.slice(1, i + 1); }, w => { const x = words(w), f = x[0] || ''; return f.slice(0, i + 1) + x.slice(1).map(y => y[0]).join(''); }); }
+    const way = ways.find(f => { const c = g.map(f); return new Set(c).size === g.length && !c.some(x => used(x) || x === base); });
+    g.forEach((w, i) => { codes[w.key] = way ? way(w) : base + (i + 2); });
   }
   return codes;
 }
