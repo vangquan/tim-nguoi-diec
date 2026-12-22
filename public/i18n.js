@@ -501,4 +501,5 @@ window.I18N = {};
 ['Chưa vào được', 'Could not sign in', '들어갈 수 없습니다', '入れませんでした'],
 ['Mở bằng Telegram', 'Open in Telegram', '텔레그램에서 열기', 'Telegram で開く'],
 ['App này dùng trong Telegram. Nếu chưa có trong app, xin trưởng lão gửi cho anh chị một link mời.', 'This app is used in Telegram. If you are not in it yet, please ask an elder for an invitation link.', '이 앱은 텔레그램에서 사용합니다. 아직 등록되지 않았다면 장로에게 초대 링크를 요청하세요.', 'このアプリは Telegram で使います。未登録の方は長老に招待リンクを頼んでください。'],
+['Không mở được? Mở thẳng app Telegram', 'Did not open? Open the Telegram app directly', '열리지 않나요? 텔레그램 앱 바로 열기', '開きませんか？Telegram アプリを直接開く'],
 ].forEach(([vi, en, ko, ja]) => { window.I18N[vi] = { en, ko, ja }; });

@@ -936,7 +936,7 @@ const A = {
     await load(); render();
     toast(t(D.tg && u.tg ? 'Đã giao {n} cho {u} và nhắn qua Telegram' : 'Đã giao {n} cho {u}', { n: x.num, u: u.name }), () => api('POST', `/territories/${x.id}/act`, { a: 'restore', prev }));
   },
-  tglink: async () => { const r = await api('POST', '/tg/link'); if (TG) return TG.openTelegramLink(r.link); sheet(`<h2>${tt('Kết nối Telegram')}</h2><div>${tt('Bấm nút dưới, rồi bấm Bắt đầu (Start) trong Telegram. Link dùng được một lần, trong 15 phút.')}</div><a class="btn pri" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(r.link)}">${ic('send')}${tt('Mở Telegram')}</a><button class="btn" data-act="tgcheck">${ic('check')}${tt('Tôi đã bấm Bắt đầu')}</button>`); },
+  tglink: async () => { const r = await api('POST', '/tg/link'); if (TG) return TG.openTelegramLink(r.link); sheet(`<h2>${tt('Kết nối Telegram')}</h2><div>${tt('Bấm nút dưới, rồi bấm Bắt đầu (Start) trong Telegram. Link dùng được một lần, trong 15 phút.')}</div><a class="btn pri" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(r.link)}">${ic('send')}${tt('Mở Telegram')}</a><a class="btn" style="text-decoration:none;color:inherit" href="${esc(r.link.replace(/^https:\/\/t\.me\/(\w+)\?start=/, 'tg://resolve?domain=$1&start='))}">${tt('Không mở được? Mở thẳng app Telegram')}</a><button class="btn" data-act="tgcheck">${ic('check')}${tt('Tôi đã bấm Bắt đầu')}</button>`); },
   tgcheck: async () => { await load(); closeSheet(); render(); toast(D.me.tg ? t('Đã kết nối Telegram') : t('Chưa kết nối. Xin bấm Bắt đầu trong Telegram.')); },
   backup: async () => { const r = await api('POST', '/backup-link'); if (TG) TG.openLink(r.link); else location.href = r.link; },
   done: (e, el) => { const x = terrById[el.dataset.id]; sheet(`<h2 style="text-align:center">${tt('Đã tìm hết khu vực {n}?', { n: x.num })}</h2><div class="grid2"><button class="btn" data-act="x">${tt('Chưa')}</button><button class="btn grn" data-act="dodone" data-id="${x.id}" data-a="done">${ic('check')}${tt('Đã tìm hết')}</button></div><button class="card row" data-act="dodone" data-id="${x.id}" data-a="empty" style="border-radius:16px">${ic('house')}<span class="tx"><b>${tt('Chỗ này không có người ở')}</b><div class="s">${tt('Toàn ruộng hoặc đất trống · trưởng lão sẽ xác nhận')}</div></span></button>`); },
@@ -1073,7 +1073,7 @@ function slv(n) { sheet(`<h2>${tt('Video ký hiệu: “{n}”', { n })}</h2><di
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || held) return;
   const f = A[el.dataset.act]; if (!f) return;
-  if (el.tagName !== 'LABEL' && el.tagName !== 'A') e.preventDefault();
+  if (el.tagName !== 'LABEL' && !e.target.closest('a[href]')) e.preventDefault(); // a link inside a sheet must still open
   Promise.resolve(f(e, el)).catch(x => { closeSheet(); toast(x.message || t('Có lỗi')); });
 });
 if (TG) document.addEventListener('click', e => { const a = e.target.closest('a[target=_blank]'); if (!a) return; e.preventDefault(); /^https:\/\/t\.me\//.test(a.href) && tgv('6.1') ? TG.openTelegramLink(a.href) : TG.openLink(a.href); });
