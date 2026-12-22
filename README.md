@@ -25,10 +25,23 @@ Không hội thánh nào thấy dữ liệu của hội thánh khác, và ngư�
 6. **Vẽ ranh giới hội thánh**: chọn các xã, phường theo tên, hoặc vẽ bằng tay trên bản đồ.
    Bấm **Tự chia theo đường phố**. Nơi đông nhà có khu vực nhỏ, nơi thưa nhà có khu vực lớn.
    Nên làm bước này trên iPad hoặc máy tính.
-7. **Mời người dùng**: Quản lý → Mời người dùng mới → chọn vai trò → gửi link qua Telegram.
+7. **Kết nối Telegram** (xem phần dưới).
+8. **Mời người dùng**: Quản lý → Mời người dùng mới → chọn vai trò → gửi link qua Telegram.
    Mỗi link dùng được một lần, cho một người.
 
 Muốn trình diễn trước khi dùng thật: Quản lý → **Tạo người mẫu**. Khi bắt đầu dùng thật, bấm **Xóa người mẫu**.
+
+## Kết nối Telegram
+
+Mỗi hội thánh có bot riêng. Sau bước này mọi người chỉ cần mở Telegram, không cần biết trang web.
+
+1. Trong Telegram, mở **@BotFather**, gửi `/newbot`. Đặt tên cho bot, rồi đặt tên người dùng kết thúc bằng `bot`.
+2. BotFather gửi lại một **mã bot** (token). Mã này như mật khẩu: không gửi cho ai, không đăng ở đâu.
+3. Trên Cloudflare: **Workers & Pages** → **tim-nguoi-diec** → **Settings** → **Runtime variables and secrets** → **+ Add variable** → Type **Secret**, tên `BOT_TOKEN`, dán mã bot → **Deploy**.
+4. Mở lại trang web của app một lần. App tự nối với bot và tự đặt nút **Mở app** trong khung chat.
+5. Bấm **Dùng trong Telegram** → **Mở Telegram** → **Start**.
+
+Bot chỉ nhắn mã khu vực và tên người giữ khu vực. Bot không gửi tên, địa chỉ hay hình của người Điếc.
 
 ## Thêm vào màn hình chính
 
@@ -41,7 +54,7 @@ Muốn trình diễn trước khi dùng thật: Quản lý → **Tạo người 
 |---|---|---|---|
 | Công bố | Tất cả | Có | Nhận, trả, báo xong |
 | Giám thị nhóm | Tất cả | Có | Nhận, trả, báo xong |
-| Tôi tớ khu vực | Tất cả | Có | Chia, sửa, gộp |
+| Tôi tớ khu vực | Tất cả | Có | Chia, sửa, gộp, giao |
 | Giám thị công tác | Tất cả | Có | Tất cả |
 | Trưởng lão | Tất cả | Có | Xác nhận "Không có người ở" |
 | Giám thị vòng quanh | Tất cả | Không | Nhận khu vực |
@@ -61,4 +74,4 @@ Quyền **quản lý** (người dùng, thùng rác, xóa theo yêu cầu, tạm
 ## Phần mềm dùng trong app
 
 Bản đồ nền và dữ liệu đường phố từ [OpenFreeMap](https://openfreemap.org); tìm phường, xã bằng [Nominatim](https://nominatim.org). Dữ liệu © [OpenStreetMap](https://www.openstreetmap.org/copyright).
-Thư viện [MapLibre GL JS](https://maplibre.org) (BSD-3), [Turf](https://turfjs.org) (MIT), [vector-tile-js](https://github.com/mapbox/vector-tile-js) và [pbf](https://github.com/mapbox/pbf) (BSD-3), biểu tượng [Lucide](https://lucide.dev) (ISC).
+Thư viện [MapLibre GL JS](https://maplibre.org) (BSD-3), [Turf](https://turfjs.org) (MIT), [@twa-dev/sdk](https://github.com/twa-dev/SDK) (MIT), [vector-tile-js](https://github.com/mapbox/vector-tile-js) và [pbf](https://github.com/mapbox/pbf) (BSD-3), biểu tượng [Lucide](https://lucide.dev) (ISC).

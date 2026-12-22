@@ -19,6 +19,9 @@
       },
       "DB": {
         "description": "Cơ sở dữ liệu của hội thánh. Giữ tên mặc định."
+      },
+      "BOT_TOKEN": {
+        "description": "Mã bot Telegram từ @BotFather. Có thể để trống và thêm sau."
       }
     }
   }

@@ -15,6 +15,10 @@
 <div id="app"><div class="center"><h1>Tìm người Điếc</h1><div>Đang mở…</div></div></div>
 <div id="toast" role="status"><span id="tmsg"></span><button id="tundo"><svg class="i"><use href="#i-undo-2"/></svg>Hoàn tác</button></div>
 <div id="sheetroot"></div>
+<script>
+// Only inside Telegram. Served from here, not telegram.org, so the app still opens where that site is blocked.
+try { if (/tgWebApp/.test(location.hash) || /tgWebApp/.test(sessionStorage.getItem('__telegram__initParams') || '')) document.write('<script src="/vendor/telegram-web-app.js"><\/script>'); } catch (e) {}
+</script>
 <script src="/vendor/maplibre-gl.js"></script>
 <script src="/vendor/turf.min.js"></script>
 <script src="/geo.js"></script>

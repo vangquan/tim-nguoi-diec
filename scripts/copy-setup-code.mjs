@@ -1,7 +1,9 @@
-// Cloudflare's "Deploy to Cloudflare" form saves SETUP_CODE as a build variable.
-// The running app needs it as a runtime secret, so copy it over after each deploy.
+// Cloudflare's "Deploy to Cloudflare" form saves these as build variables.
+// The running app needs them as runtime secrets, so copy them over after each deploy.
 import { spawnSync } from 'node:child_process';
-const code = (process.env.SETUP_CODE || '').trim();
-if (!code) { console.log('SETUP_CODE build variable not set; skipping.'); process.exit(0); }
-const r = spawnSync('npx', ['wrangler', 'secret', 'put', 'SETUP_CODE'], { input: code, stdio: ['pipe', 'inherit', 'inherit'] });
-if (r.status !== 0) console.log('Could not copy SETUP_CODE; add it under Settings > Runtime variables and secrets.');
+for (const name of ['SETUP_CODE', 'BOT_TOKEN']) {
+  const v = (process.env[name] || '').trim();
+  if (!v) { console.log(name + ' build variable not set; skipping.'); continue; }
+  const r = spawnSync('npx', ['wrangler', 'secret', 'put', name], { input: v, stdio: ['pipe', 'inherit', 'inherit'] });
+  if (r.status !== 0) console.log(`Could not copy ${name}; add it under Settings > Runtime variables and secrets.`);
+}

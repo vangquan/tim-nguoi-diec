@@ -3,11 +3,13 @@
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const BLANK = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#EFEDE8' } }] };
 const T = window.turf;
+const TG = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
+const tgv = v => TG && TG.isVersionAtLeast(v);
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ic = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
 const LANGS = [['vi', 'Tiếng Việt'], ['en', 'English'], ['ko', '한국어'], ['ja', '日本語']];
-let LANG = (() => { try { const l = localStorage.getItem('tnd-lang'); if (l) return l; } catch (e) {} const n = (navigator.language || 'vi').slice(0, 2); return LANGS.some(x => x[0] === n) ? n : 'vi'; })();
+let LANG = (() => { try { const l = localStorage.getItem('tnd-lang'); if (l) return l; } catch (e) {} const n = (TG?.initDataUnsafe?.user?.language_code || navigator.language || 'vi').slice(0, 2); return LANGS.some(x => x[0] === n) ? n : 'vi'; })();
 document.documentElement.lang = LANG;
 const t = (k, v = {}) => { const e = window.I18N && I18N[k]; let s = (LANG !== 'vi' && e && e[LANG]) || k; for (const [a, b] of Object.entries(v)) s = s.split('{' + a + '}').join(b); return s; };
 const tt = (k, v) => esc(t(k, v));
@@ -26,9 +28,11 @@ const RES = new Proxy(RES_, { get: (o, k) => o[k] && [t(o[k][0]), o[k][1]] });
 
 // ---------- server ----------
 let D = null;
-async function api(method, path, body) {
+let TOK = null; // session inside Telegram, kept in memory only
+async function tgLogin() { const r = await api('POST', '/tg/login', { initData: TG.initData, lang: LANG }, true); TOK = r.token || null; return r; }
+async function api(method, path, body, plain) {
   let r;
-  try { r = await fetch('/api' + path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
+  try { r = await fetch('/api' + path, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(TOK && !plain ? { authorization: 'Bearer ' + TOK } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
   catch (e) { const x = new Error(t('Chưa có mạng')); x.offline = true; throw x; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const x = new Error(t(j.error || 'Lỗi {n}', { n: r.status })); x.status = r.status; throw x; }
@@ -47,6 +51,7 @@ const age = p => p.birth ? new Date().getFullYear() - p.birth : p.age;
 const lastVisit = p => (visitsBy[p.id] || [])[0]?.d;
 const tNum = id => terrById[id]?.num || '—';
 const meName = () => D.me.name;
+const isMine = x => x.status === 'going' && (x.by_id ? x.by_id === D.me.id : x.by_user === D.me.name);
 const due = () => live().filter(p => p.met && !p.no_visit && daysSince(lastVisit(p) || p.created) > 60);
 function bestTime(p) {
   const v = (visitsBy[p.id] || []).filter(x => x.res === 'met' && x.at);
@@ -75,7 +80,20 @@ addEventListener('online', flush); setInterval(flush, 30000);
 
 // ---------- location ----------
 let POS = null;
-if (navigator.geolocation) navigator.geolocation.watchPosition(p => { POS = [p.coords.longitude, p.coords.latitude]; }, () => {}, { enableHighAccuracy: true, maximumAge: 20000 });
+const webLocate = () => { if (navigator.geolocation) navigator.geolocation.watchPosition(p => { POS = [p.coords.longitude, p.coords.latitude]; }, () => {}, { enableHighAccuracy: true, maximumAge: 20000 }); };
+const LM = tgv('8.0') ? TG.LocationManager : null;
+let lmOff = false;
+// Telegram asks for permission once per person; the web way would ask again each time the app opens.
+function tgLocate(cb = () => {}) {
+  if (!LM || lmOff) return cb(false);
+  const get = () => { if (!LM.isLocationAvailable) { lmOff = true; webLocate(); return cb(false); } try { LM.getLocation(d => { if (d) POS = [d.longitude, d.latitude]; cb(!!d); }); } catch (e) { cb(false); } };
+  try { LM.isInited ? get() : LM.init(get); } catch (e) { lmOff = true; webLocate(); cb(false); }
+}
+function startLocate() {
+  if (!LM) return webLocate();
+  const again = ok => { if (ok) setTimeout(() => document.hidden ? again(true) : tgLocate(again), 15000); };
+  tgLocate(again);
+}
 const here = () => POS || (D.territories.length ? T.centroid(T.featureCollection(D.territories.map(t => T.feature(t.geom)))).geometry.coordinates : [105.78, 20.97]);
 const km = (a, b) => T.distance(a, b);
 const tCenter = t => (t._c ||= T.centroid(T.feature(t.geom)).geometry.coordinates);
@@ -94,7 +112,7 @@ let stack = [['home']];
 let maps = []; window.tndMaps = () => maps; window.tndFaces = () => facesAll;
 const go = (...v) => { stack.push(v); render(); scrollTo(0, 0); };
 const back = () => { if (stack.length > 1) stack.pop(); render(); scrollTo(0, 0); };
-const bar = (title, right = '') => `<div class="bar">${stack.length > 1 ? `<button class="back" data-act="back">${ic('chevron-left')}${tt('Quay lại')}</button>` : '<span class="sp"></span>'}<div class="t">${esc(title)}</div><span class="sp">${right}</span></div>`;
+const bar = (title, right = '') => `<div class="bar">${stack.length > 1 && !tgv('6.1') ? `<button class="back" data-act="back">${ic('chevron-left')}${tt('Quay lại')}</button>` : '<span class="sp"></span>'}<div class="t">${esc(title)}</div><span class="sp">${right}</span></div>`;
 const vbtn = n => `<button class="btn" data-act="slv" data-n="${tt(n)}" style="min-height:40px;font-size:15px;padding:6px 10px">${ic('play')}${tt('Video')}</button>`;
 const V = {}, MOUNT = {};
 function render() {
@@ -102,6 +120,7 @@ function render() {
   const q = queue().length;
   const banner = q ? `<div class="banner">${ic('wifi-off')}${tt('Chưa có mạng · {n} mục đang chờ gửi', { n: q })}</div>` : '';
   const [v, ...a] = stack[stack.length - 1];
+  if (tgv('6.1')) TG.BackButton[stack.length > 1 ? 'show' : 'hide']();
   $('#app').innerHTML = banner + V[v](...a);
   if (MOUNT[v]) MOUNT[v](...a);
 }
@@ -139,10 +158,20 @@ function makeMap(el, { center, zoom = 14, bounds, people = true, focus = null, o
   let fell = false;
   m.on('error', e => { if (!fell && !m.isStyleLoaded()) { fell = true; m.setStyle(BLANK); } });
   if (bounds) m.fitBounds(bounds, { padding: 30, duration: 0 });
-  if (locate) m.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
+  if (locate && LM && !lmOff) m.addControl(tgLocateControl(m), 'top-right');
+  else if (locate) m.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
   m.on('load', () => addLayers(m, { people, focus, onTerr, onPerson }));
   m.on('styledata', () => { if (fell && !m.getSource('terr')) addLayers(m, { people, focus, onTerr, onPerson }); });
   return m;
+}
+function tgLocateControl(m) {
+  let dot; const show = () => { if (!POS || !maps.includes(m)) return; dot ||= new maplibregl.Marker({ color: '#0A60D0' }).setLngLat(POS).addTo(m); dot.setLngLat(POS); };
+  show(); const tm = setInterval(() => maps.includes(m) ? show() : clearInterval(tm), 4000);
+  return { onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.innerHTML = `<button type="button" aria-label="${tt('Vị trí của tôi')}" title="${tt('Vị trí của tôi')}" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:#0A60D0">${ic('locate-fixed')}</button>`; d.firstChild.onclick = () => locateMe(() => { show(); m.flyTo({ center: POS, zoom: 16 }); }); return d; }, onRemove() {} };
+}
+function locateMe(ok) {
+  if (!LM || lmOff) { if (POS) ok(); else toast(t('Chưa lấy được vị trí. Xin bật định vị cho trình duyệt.')); return; }
+  tgLocate(got => { if (got || POS) return ok(); toast(t('Chưa lấy được vị trí. Xin cho phép Telegram dùng vị trí.')); if (LM.isAccessRequested && !LM.isAccessGranted) try { LM.openSettings(); } catch (e) {} });
 }
 function addLayers(m, { people, focus, onTerr, onPerson }) {
   if (m.getSource('terr')) return;
@@ -173,22 +202,24 @@ const row = p => `<button class="row" data-act="go" data-v="person" data-id="${p
 
 // ================= views =================
 const sub = s => `<span style="font-size:15px;font-weight:500">${s}</span>`;
+const tgCard = () => D.tg?.bot && !D.me.tg && !TG ? `<button class="card row" data-act="tglink" style="border-radius:16px">${ic('send')}<span class="tx"><b>${tt('Dùng trong Telegram')}</b><div class="s">${tt('Kết nối một lần, sau đó chỉ cần mở Telegram')}</div></span>${ic('chevron-right')}</button>` : '';
 V.home = () => {
   const ts = D.territories, tot = ts.length;
   const done = ts.filter(x => x.status === 'done' || x.status === 'empty').length, going = ts.filter(x => x.status === 'going').length;
   const week = live().filter(p => daysSince(p.created) <= 7);
-  const mine = ts.filter(x => x.status === 'going' && x.by_user === meName()).length;
+  const mineT = ts.filter(isMine), mine = mineT.length;
   const h = here();
   const near = ts.filter(x => x.status === 'none').sort((a, b) => km(tCenter(a), h) - km(tCenter(b), h)).slice(0, 2);
   const camp = D.settings.campaign, inv = live().filter(p => p.met && p.deaf), invd = inv.filter(p => p.invited).length;
   const dueN = due().filter(p => km([p.lng, p.lat], h) < 3).length;
   const pend = ts.filter(x => x.status === 'emptyPending').length;
   const canTake = D.me.write || ['co', 'subco'].includes(D.me.role);
-  if (!tot && D.me.editTerr) return `<div class="center">${ic('map')}<h1>${tt('Chào {n}', { n: meName() })}</h1><div style="color:var(--sub)">${tt('Bước đầu tiên: vẽ ranh giới hội thánh để app tự chia khu vực theo đường phố.')}</div><button class="btn pri" data-act="go" data-v="setupTerr">${ic('wand-sparkles')}${tt('Vẽ ranh giới và chia khu vực')}</button><div class="grp">${tt('Ngôn ngữ')}</div>${langPicker()}</div>`;
+  if (!tot && D.me.editTerr) return `<div class="center">${ic('map')}<h1>${tt('Chào {n}', { n: meName() })}</h1><div style="color:var(--sub)">${tt('Bước đầu tiên: vẽ ranh giới hội thánh để app tự chia khu vực theo đường phố.')}</div><button class="btn pri" data-act="go" data-v="setupTerr">${ic('wand-sparkles')}${tt('Vẽ ranh giới và chia khu vực')}</button>${tgCard()}<div class="grp">${tt('Ngôn ngữ')}</div>${langPicker()}</div>`;
   return `<div class="pad" style="display:flex;flex-direction:column;gap:14px">
   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px"><div><div style="font-size:15px;color:var(--mute);font-weight:600">${esc(D.settings.congregation || t('Hội thánh'))} · ${tt(D.me.roleName)}</div><h1>${tt('Cùng tìm lại')}</h1></div>${vbtn('Cùng tìm lại')}</div>
   <div class="card pad" style="display:flex;flex-direction:column;gap:10px"><div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"><span style="font-size:34px;font-weight:700;color:var(--green)">${done}</span><span style="font-size:17px;font-weight:600">${tt('trên {n} khu vực đã đi lại', { n: tot })}</span></div><div class="prog"><i style="width:${tot ? done / tot * 100 : 0}%"></i></div><div style="display:flex;gap:14px;font-size:15px;color:var(--sub);flex-wrap:wrap"><span>${ic('circle-check')} ${tt('Xong {n}', { n: done })}</span><span>${ic('footprints')} ${tt('Đang đi {n}', { n: going })}</span><span>${ic('map')} ${tt('Chưa ai {n}', { n: tot - done - going })}</span></div></div>
   ${D.me.write ? `<button class="btn grn" data-act="new" style="min-height:96px;font-size:22px;border-radius:20px">${ic('user-plus')}${tt('Người mới')}</button>` : ''}
+  ${mineT.length ? `<div><div class="grp">${tt('Của tôi')}</div><div class="card">${mineT.map(x => tRow(x, heldFor(x))).join('')}</div></div>` : ''}
   <div class="grid2">
    <button class="tile" data-act="go" data-v="terrs" style="background:var(--blue);color:#fff">${ic('map-pin')}<span>${tt('Khu vực của tôi')}</span>${sub(tt('{n} khu vực đang đi', { n: mine }))}</button>
    <button class="tile" data-act="go" data-v="map">${ic('map')}<span>${tt('Bản đồ')}</span>${sub(tt('{n} người', { n: live().length }))}</button>
@@ -200,7 +231,8 @@ V.home = () => {
   ${D.me.admin || D.me.editTerr || D.me.confirm ? `<div><div class="grp">${tt('Chỉ trưởng lão')}</div><button class="card row" data-act="go" data-v="admin" style="border-radius:16px">${ic('settings')}<span class="tx"><b>${tt('Quản lý')}</b><div class="s">${tt('Người dùng, khu vực, thùng rác, khóa')}</div></span>${pend ? `<span class="tag" style="background:var(--orange)">${tt('{n} việc', { n: pend })}</span>` : ''}${ic('chevron-right')}</button></div>` : ''}
   <button class="card row" data-act="tip" style="border-radius:16px">${ic('graduation-cap')}<span class="tx"><b>${tt('Chưa quen app?')}</b><div class="s">${tt('Giữ lâu một nút để xem video ký hiệu giải thích nút đó')}</div></span></button>
   <div><div class="grp">${tt('Ngôn ngữ')}</div>${langPicker()}</div>
-  <div class="note" style="text-align:center">${tt('Thêm app vào màn hình chính: trong Safari bấm Chia sẻ rồi "Thêm vào MH chính".')}</div>
+  ${tgCard()}
+  ${TG ? '' : `<div class="note" style="text-align:center">${tt('Thêm app vào màn hình chính: trong Safari bấm Chia sẻ rồi "Thêm vào MH chính".')}</div>`}
   </div>`;
 };
 
@@ -273,15 +305,22 @@ async function savePerson() {
 
 // ----- territories -----
 const tName = x => x.name || t('Khu vực {n}', { n: x.num });
-const stLine = x => `${esc(ST[x.status][0])}${x.by_user && x.status !== 'none' ? ' · ' + esc(x.by_user === meName() ? t('Tôi') : x.by_user) : ''}`;
+const stLine = x => `${esc(ST[x.status][0])}${x.by_user && x.status !== 'none' ? ' · ' + esc((x.by_id ? x.by_id === D.me.id : x.by_user === meName()) ? t('Tôi') : x.by_user) : ''}`;
+const tRow = (x, extra) => `<button class="row" data-act="go" data-v="terr" data-id="${x.id}"><span class="tag" style="background:${TC[D.territories.indexOf(x) % 6]}">${esc(x.num)}</span><span class="tx"><b>${esc(tName(x))}</b><div class="s" style="color:${ST[x.status][1]}">${stLine(x)}</div>${extra ? `<div class="s">${extra}</div>` : ''}</span>${ic('chevron-right')}</button>`;
+const heldFor = x => x.status_date && daysSince(x.status_date) > 0 ? tt('Đã giữ {n} ngày', { n: Math.max(0, daysSince(x.status_date)) }) : '';
 V.terrs = () => {
-  const mine = D.territories.filter(x => x.status === 'going' && x.by_user === meName());
-  const r = x => `<button class="row" data-act="go" data-v="terr" data-id="${x.id}"><span class="tag" style="background:${TC[D.territories.indexOf(x) % 6]}">${esc(x.num)}</span><span class="tx"><b>${esc(tName(x))}</b><div class="s" style="color:${ST[x.status][1]}">${stLine(x)}</div></span>${ic('chevron-right')}</button>`;
-  return `${bar(t('Khu vực'))}<div class="pad"><div class="grp">${tt('Của tôi')}</div><div class="card">${mine.map(r).join('') || `<div class="row s">${tt('Bạn chưa nhận khu vực nào.')}</div>`}</div><div class="grp">${tt('Tất cả {n} khu vực', { n: D.territories.length })}</div><div class="card">${D.territories.filter(x => !mine.includes(x)).map(r).join('')}</div></div>`;
+  const ts = D.territories, mine = ts.filter(isMine), oldest = (a, b) => String(a.last_done || '').localeCompare(String(b.last_done || ''));
+  const grp = (title, arr, extra = () => '') => arr.length ? `<div class="grp">${title}</div><div class="card">${arr.map(x => tRow(x, extra(x))).join('')}</div>` : '';
+  const going = ts.filter(x => x.status === 'going' && !mine.includes(x)).sort((a, b) => String(a.status_date).localeCompare(String(b.status_date)));
+  const never = ts.filter(x => x.status === 'none'), done = ts.filter(x => x.status === 'done').sort(oldest), rest = ts.filter(x => ['empty', 'emptyPending'].includes(x.status));
+  return `${bar(t('Khu vực'))}<div class="pad"><div class="grp">${tt('Của tôi')}</div><div class="card">${mine.map(x => tRow(x, heldFor(x))).join('') || `<div class="row s">${tt('Bạn chưa nhận khu vực nào.')}</div>`}</div>
+  ${grp(tt('Chưa ai đi ({n})', { n: never.length }), never)}${grp(tt('Đang có người đi ({n})', { n: going.length }), going, heldFor)}${grp(tt('Đã tìm hết · lâu nhất ở trên ({n})', { n: done.length }), done)}${grp(tt('Không có người ở'), rest)}</div>`;
 };
+const HRES = { done: 'Đã tìm hết', returned: 'Đã trả lại', moved: 'Đã chuyển người khác', empty: 'Không có người ở' };
+const histHTML = x => { const h = D.hist.filter(r => r.territory_id === x.id).slice(0, 8); return h.length ? `<div class="grp">${tt('Những lần đi trước')}</div><div class="card">${h.map(r => `<div class="row">${ic(r.result === 'done' ? 'circle-check' : 'footprints')}<span class="tx"><b>${esc(r.user_id === D.me.id ? t('Tôi') : r.user_name)}</b><div class="s">${r.end ? `${tt(HRES[r.result] || 'Đã trả lại')} · ${fmt(r.start)} → ${fmt(r.end)}` : `${tt('Đang đi')} · ${fmt(r.start)}`}${r.by_name ? ' · ' + tt('{n} giao', { n: r.by_name }) : ''}</div></span></div>`).join('')}</div>` : ''; };
 V.terr = id => {
   const x = terrById[id]; if (!x) return V.home();
-  const ppl = live().filter(p => p.territory_id == id), mine = x.status === 'going' && x.by_user === meName();
+  const ppl = live().filter(p => p.territory_id == id), mine = isMine(x);
   const canTake = D.me.write || ['co', 'subco'].includes(D.me.role);
   const st = stopsIn(x);
   return `${bar(t('Khu vực {n}', { n: x.num }))}<div class="pad" style="display:flex;flex-direction:column;gap:12px">
@@ -290,7 +329,9 @@ V.terr = id => {
   <div class="chips"><span class="chip" style="color:${ST[x.status][1]}">${stLine(x)}${x.status_date ? ' · ' + fmt(x.status_date) : ''}</span>${x.status === 'empty' && x.checked ? `<span class="chip">${tt('Xem lại sau {d}', { d: fmt(String(+x.checked.slice(0, 4) + 2) + x.checked.slice(4)) })}</span>` : ''}</div>
   ${canTake && (x.status === 'none' || x.status === 'done') ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}">${ic('flag')}${tt('Nhận khu vực này')}</button>` : ''}
   ${mine ? `<div class="grid2"><button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Trả lại')}</button><button class="btn grn" data-act="done" data-id="${x.id}">${ic('circle-check')}${tt('Đã tìm hết')}</button></div>` : ''}
+  ${D.me.assign && ['none', 'done', 'going'].includes(x.status) ? `<div class="${x.status === 'going' && !mine ? 'grid2' : ''}" style="${x.status === 'going' && !mine ? '' : 'display:grid'}">${x.status === 'going' && !mine ? `<button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Lấy lại')}</button>` : ''}<button class="btn" data-act="assign" data-id="${x.id}">${ic('user-plus')}${x.status === 'going' ? tt('Chuyển người khác') : tt('Giao cho một người')}</button></div>` : ''}
   <div class="grp">${tt('{n} người trong khu vực này', { n: ppl.length })}</div><div class="card">${ppl.map(row).join('') || `<div class="row s">${tt('Chưa có ai.')}</div>`}</div>
+  ${histHTML(x)}
   <div class="note">${tt('Nhà ở bên nào của đường ranh giới thì thuộc khu vực bên đó. Nhà trong hẻm thuộc khu vực nơi đầu hẻm.')}</div></div>`;
 };
 MOUNT.terr = id => { const x = terrById[id], m = makeMap($('#m'), { bounds: T.bbox(T.feature(x.geom)), focus: x.id, onPerson: pid => go('person', pid) }); m.on('load', () => { addStops(m); m.getSource('stops').setData(stopsFC(stopsIn(x))); for (const l of ['ppl', 'ppl-t']) if (m.getLayer(l)) m.moveLayer(l); }); };
@@ -314,12 +355,12 @@ V.admin = () => {
   return `${bar(t('Quản lý'))}<div class="pad">
   ${pend.length && D.me.confirm ? `<div class="grp">${tt('Chờ xác nhận "Không có người ở"')}</div><div class="card">${pend.map(x => `<div class="row" style="flex-wrap:wrap"><span class="tag" style="background:#6E6E73">${esc(x.num)}</span><span class="tx"><b>${esc(tName(x))}</b><div class="s">${tt('{n} báo', { n: x.by_user })} · ${fmt(x.status_date)}</div></span><div style="display:flex;gap:8px;width:100%"><button class="btn" style="flex:1" data-act="tact" data-a="reject" data-id="${x.id}">${tt('Không đúng')}</button><button class="btn pri" style="flex:1" data-act="tact" data-a="confirm" data-id="${x.id}">${tt('Xác nhận')}</button></div></div>`).join('')}</div>` : ''}
   ${D.me.editTerr ? `<div class="grp">${tt('Khu vực')}</div><div class="card"><button class="row" data-act="go" data-v="editTerr">${ic('scissors')}<span class="tx"><b>${tt('Sửa khu vực')}</b><div class="s">${tt('Chia đôi, gộp, đổi tên')}</div></span>${ic('chevron-right')}</button><button class="row" data-act="go" data-v="setupTerr">${ic('wand-sparkles')}<span class="tx"><b>${tt('Thêm nơi mới hoặc chia lại')}</b><div class="s">${tt('{n} khu vực hiện có', { n: D.territories.length })}</div></span>${ic('chevron-right')}</button></div>` : ''}
-  ${D.me.admin ? `<div class="grp">${tt('Người dùng')}</div><div class="card">${D.users.map(u => `<div class="row"><span class="av" style="background:#8E8E93;width:40px;height:40px">${esc((u.name.split(' ').pop() || '?')[0])}</span><span class="tx"><b>${esc(u.name)}</b><div class="s">${tt(u.roleName)}${u.admin ? ' · ' + tt('quản lý') : ''}${u.until ? ' · ' + tt('hết quyền sau {d}', { d: fmt(u.until) }) : ''}</div></span>${u.id !== D.me.id ? `<button class="btn" data-act="rmuser" data-id="${u.id}" data-n="${esc(u.name)}" style="min-height:44px;font-size:15px">${ic('user-minus')}${tt('Gỡ')}</button>` : ''}</div>`).join('')}<button class="row" data-act="invuser" style="color:var(--blue)">${ic('plus')}<span class="tx"><b>${tt('Mời người dùng mới')}</b></span></button></div>
+  ${D.me.admin ? `<div class="grp">${tt('Người dùng')}</div><div class="card">${D.users.map(u => `<div class="row"><span class="av" style="background:#8E8E93;width:40px;height:40px">${esc((u.name.split(' ').pop() || '?')[0])}</span><span class="tx"><b>${esc(u.name)}</b><div class="s">${tt(u.roleName)}${u.admin ? ' · ' + tt('quản lý') : ''}${D.tg ? ' · ' + (u.tg ? tt('đã vào Telegram') : tt('chưa vào Telegram')) : ''}${u.until ? ' · ' + tt('hết quyền sau {d}', { d: fmt(u.until) }) : ''}</div></span>${u.id !== D.me.id ? `<button class="btn" data-act="rmuser" data-id="${u.id}" data-n="${esc(u.name)}" style="min-height:44px;font-size:15px">${ic('user-minus')}${tt('Gỡ')}</button>` : ''}</div>`).join('')}<button class="row" data-act="invuser" style="color:var(--blue)">${ic('plus')}<span class="tx"><b>${tt('Mời người dùng mới')}</b></span></button></div>
   <div class="grp">${tt('Chiến dịch mời')}</div><div class="card">${arow('camp', 'mail', S.campaign ? tt('Đang mời dự {n}', { n: S.campaign.name }) : tt('Không có chiến dịch'), S.campaign ? tt('Bấm để kết thúc') : tt('Bấm để bắt đầu'))}</div>
   <div class="grp">${tt('Nhắc thăm lại')}</div><div class="card">${arow('remind', 'bell', S.remind ? tt('Đang bật') : tt('Đang tắt'), tt('Màn hình chính báo người đã hơn 60 ngày chưa ai thăm'))}</div>
   <div class="grp">${tt('Đã xóa gần đây')}</div><div class="card">${trash.map(p => `<div class="row">${av(p, 36)}<span class="tx"><b>${esc(pName(p))}</b><div class="s">${tt('Xóa {d}', { d: fmt(p.deleted_at) })}</div></span><button class="btn" data-act="restore" data-id="${p.id}" style="min-height:44px;font-size:15px">${ic('rotate-ccw')}${tt('Khôi phục')}</button></div>`).join('') || `<div class="row s">${tt('Thùng rác trống.')}</div>`}</div>
   <div class="grp">${tt('Dữ liệu mẫu để trình diễn')}</div><div class="card">${arow('demo', 'sparkles', tt('Tạo người mẫu'), tt('Tên và thông tin giả, đặt ngẫu nhiên trong các khu vực thật'))}${demoN ? arow('undemo', 'trash-2', tt('Xóa {n} người mẫu', { n: demoN }), tt('Làm trước khi bắt đầu dùng thật'), 'style="color:var(--red)"') : ''}</div>` : ''}
-  ${D.me.lock ? `<div class="grp">${tt('An toàn')}</div><div class="card">${arow('lock', S.locked ? 'lock-open' : 'lock', S.locked ? tt('Mở khóa app') : tt('Tạm khóa app'), S.locked ? tt('App đang khóa với mọi người trừ trưởng lão') : tt('Dùng khi mất điện thoại hoặc có vấn đề'), 'style="color:var(--red)"')}${D.me.admin ? `<a class="row" href="/api/backup" style="color:inherit;text-decoration:none">${ic('download')}<span class="tx"><b>${tt('Tải bản sao lưu')}</b><div class="s">${tt('Một tệp chứa toàn bộ dữ liệu')}</div></span></a>` : ''}</div>` : ''}
+  ${D.me.lock ? `<div class="grp">${tt('An toàn')}</div><div class="card">${arow('lock', S.locked ? 'lock-open' : 'lock', S.locked ? tt('Mở khóa app') : tt('Tạm khóa app'), S.locked ? tt('App đang khóa với mọi người trừ trưởng lão') : tt('Dùng khi mất điện thoại hoặc có vấn đề'), 'style="color:var(--red)"')}${D.me.admin ? `<button class="row" data-act="backup">${ic('download')}<span class="tx"><b>${tt('Tải bản sao lưu')}</b><div class="s">${tt('Một tệp chứa toàn bộ dữ liệu')}</div></span></button>` : ''}</div>` : ''}
   <div class="grp">${tt('Ngôn ngữ')}</div>${langPicker()}
   </div>`;
 };
@@ -868,7 +909,7 @@ const A = {
   new: () => { F = newForm(); go('new'); },
   edit: (e, el) => { const p = byId[el.dataset.id]; F = newForm({ ...p, birth: p.birth || '', age: p.age || '', photo: null }); go('new'); },
   f: (e, el) => { readForm(); let v = el.dataset.v; v = v === 'true' ? true : v === 'false' ? false : /^\d$/.test(v) ? +v : v; F[el.dataset.k] = v; const m = maps[0]; const cam = m && [m.getCenter(), m.getZoom()]; render(); if (cam && maps[0]) maps[0].jumpTo({ center: cam[0], zoom: cam[1] }); },
-  gps: () => { if (!POS) { toast(t('Chưa lấy được vị trí. Xin bật định vị cho trình duyệt.')); return; } maps[0]?.flyTo({ center: POS, zoom: 18 }); },
+  gps: () => locateMe(() => maps[0]?.flyTo({ center: POS, zoom: 18 })),
   savenew: () => {
     readForm(); const f = F;
     if (f.met && !f.gender) { toast(t('Xin chọn Nam hay Nữ')); return; }
@@ -879,11 +920,25 @@ const A = {
   dupnew: () => { closeSheet(); savePerson(); },
   dupopen: (e, el) => { closeSheet(); F = null; stack.pop(); go('person', el.dataset.id); },
   tact: async (e, el) => {
-    const x = terrById[el.dataset.id], prev = { status: x.status, by_user: x.by_user, status_date: x.status_date }, a = el.dataset.a;
+    const x = terrById[el.dataset.id], prev = { status: x.status, by_id: x.by_id, status_date: x.status_date, given_by: x.given_by }, a = el.dataset.a;
     try { await api('POST', `/territories/${x.id}/act`, { a }); } catch (err) { toast(err.message); return; }
     await load(); render();
     toast(t({ take: 'Đã nhận khu vực {n}', return: 'Đã trả lại khu vực', confirm: 'Đã xác nhận. App nhắc xem lại sau 2 năm', reject: 'Khu vực trở lại "Chưa ai đi"' }[a] || 'Đã lưu', { n: x.num }), () => api('POST', `/territories/${x.id}/act`, { a: 'restore', prev }));
   },
+  assign: (e, el) => {
+    const x = terrById[el.dataset.id], n = u => D.territories.filter(y => y.status === 'going' && y.by_id === u.id);
+    const us = D.users.filter(u => u.id !== x.by_id || x.status !== 'going').filter(u => u.id !== D.me.id).sort((a, b) => n(a).length - n(b).length || a.name.localeCompare(b.name, 'vi'));
+    sheet(`<h2>${tt('Giao khu vực {n} cho ai?', { n: x.num })}</h2>${us.length ? `<div class="card">${us.map(u => { const h = n(u); return `<button class="row" data-act="doassign" data-id="${x.id}" data-to="${u.id}"><span class="av" style="background:#8E8E93;width:40px;height:40px">${esc((u.name.split(' ').pop() || '?')[0])}</span><span class="tx"><b>${esc(u.name)}</b><div class="s">${h.length ? tt('Đang giữ {n}', { n: h.map(y => y.num).join(', ') }) : tt('Chưa giữ khu vực nào')}${D.tg && !u.tg ? ' · ' + tt('chưa vào Telegram') : ''}</div></span>${ic('chevron-right')}</button>`; }).join('')}</div>` : `<div class="note">${tt('Chưa có ai khác trong app. Xin mời người dùng trước.')}</div>${D.me.admin ? `<button class="btn pri" data-act="invuser">${ic('plus')}${tt('Mời người dùng mới')}</button>` : ''}`}<button class="btn" data-act="x">${tt('Để sau')}</button>`);
+  },
+  doassign: async (e, el) => {
+    const x = terrById[el.dataset.id], u = D.users.find(y => y.id === el.dataset.to), prev = { status: x.status, by_id: x.by_id, status_date: x.status_date, given_by: x.given_by };
+    busy(); try { await api('POST', `/territories/${x.id}/act`, { a: 'assign', to: u.id }); } finally { closeSheet(); }
+    await load(); render();
+    toast(t(D.tg && u.tg ? 'Đã giao {n} cho {u} và nhắn qua Telegram' : 'Đã giao {n} cho {u}', { n: x.num, u: u.name }), () => api('POST', `/territories/${x.id}/act`, { a: 'restore', prev }));
+  },
+  tglink: async () => { const r = await api('POST', '/tg/link'); if (TG) return TG.openTelegramLink(r.link); sheet(`<h2>${tt('Kết nối Telegram')}</h2><div>${tt('Bấm nút dưới, rồi bấm Bắt đầu (Start) trong Telegram. Link dùng được một lần, trong 15 phút.')}</div><a class="btn pri" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(r.link)}">${ic('send')}${tt('Mở Telegram')}</a><button class="btn" data-act="tgcheck">${ic('check')}${tt('Tôi đã bấm Bắt đầu')}</button>`); },
+  tgcheck: async () => { await load(); closeSheet(); render(); toast(D.me.tg ? t('Đã kết nối Telegram') : t('Chưa kết nối. Xin bấm Bắt đầu trong Telegram.')); },
+  backup: async () => { const r = await api('POST', '/backup-link'); if (TG) TG.openLink(r.link); else location.href = r.link; },
   done: (e, el) => { const x = terrById[el.dataset.id]; sheet(`<h2 style="text-align:center">${tt('Đã tìm hết khu vực {n}?', { n: x.num })}</h2><div class="grid2"><button class="btn" data-act="x">${tt('Chưa')}</button><button class="btn grn" data-act="dodone" data-id="${x.id}" data-a="done">${ic('check')}${tt('Đã tìm hết')}</button></div><button class="card row" data-act="dodone" data-id="${x.id}" data-a="empty" style="border-radius:16px">${ic('house')}<span class="tx"><b>${tt('Chỗ này không có người ở')}</b><div class="s">${tt('Toàn ruộng hoặc đất trống · trưởng lão sẽ xác nhận')}</div></span></button>`); },
   dodone: async (e, el) => { await api('POST', `/territories/${el.dataset.id}/act`, { a: el.dataset.a }); closeSheet(); await load(); render(); toast(el.dataset.a === 'empty' ? t('Đã báo trưởng lão') : t('Cảm ơn! Khu vực đã xong')); },
   visit: (e, el) => sheet(`<h2>${tt('Ghi lần thăm')}</h2><div class="grp" style="margin:0">${tt('Ai đi thăm?')}</div><select class="field" id="vby">${[meName(), ...D.users.map(u => u.name).filter(n => n !== meName())].map(n => `<option value="${esc(n)}">${esc(n === meName() ? t('Tôi') : n)}</option>`).join('')}</select><div class="grp" style="margin:0">${tt('Kết quả')}</div><button class="btn grn" data-act="dovisit" data-id="${el.dataset.id}" data-r="met">${ic('circle-check')}${tt('Đã gặp')}</button><button class="btn" data-act="dovisit" data-id="${el.dataset.id}" data-r="away">${ic('house')}${tt('Không có ở nhà')}</button><button class="btn red" data-act="dovisit" data-id="${el.dataset.id}" data-r="no">${ic('x')}${tt('Không muốn được thăm nữa')}</button>`),
@@ -990,7 +1045,10 @@ const A = {
   psize: (e, el) => { TS.sizes[el.dataset.k] = el.dataset.v; redivide(); },
   plan: (e, el) => { const k = el.dataset.k; TS[k] = Math.max(1, TS[k] + +el.dataset.v); refreshSetup(); },
   psizeall: (e, el) => { for (const k of Object.keys(TS.suggestSize)) TS.sizes[k] = el.dataset.v; redivide(); },
-  tsave: async () => {
+  tsavego: () => A.tsave(null, null, true),
+  tsave: async (e, el, sure) => {
+    const held = D.territories.filter(x => x.status === 'going');
+    if (!keeping() && !sure && D.territories.some(x => x.status !== 'none')) { sheet(`<h2>${tt('Thay tất cả khu vực đang có?')}</h2><div>${tt('Các khu vực cũ sẽ mất, gồm cả thông tin ai đang giữ và khu nào đã đi. Người Điếc đã lưu vẫn còn.')}${held.length ? ' ' + tt('Đang có {n} khu vực có người giữ.', { n: held.length }) : ''}</div><div class="grid2"><button class="btn" data-act="x">${tt('Để sau')}</button><button class="btn red" data-act="tsavego">${tt('Thay tất cả')}</button></div>`); return; }
     busy(); const R = TS.results, add = R.map(({ num, name, geom }) => ({ num, name, geom })), wardMap = Object.fromEntries(TS.wards.filter(w => w.key !== 'all').map(w => [w.key, w.code]));
     if (keeping()) {
       let whole = TS.whole || TS.boundary; const old = D.settings.boundary || (covered() && covered().geometry);
@@ -1018,6 +1076,7 @@ document.addEventListener('click', e => {
   if (el.tagName !== 'LABEL' && el.tagName !== 'A') e.preventDefault();
   Promise.resolve(f(e, el)).catch(x => { closeSheet(); toast(x.message || t('Có lỗi')); });
 });
+if (TG) document.addEventListener('click', e => { const a = e.target.closest('a[target=_blank]'); if (!a) return; e.preventDefault(); /^https:\/\/t\.me\//.test(a.href) && tgv('6.1') ? TG.openTelegramLink(a.href) : TG.openLink(a.href); });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'aq') A.asearch(); });
 document.addEventListener('input', e => { if (e.target.id === 'aq' && TS) TS.q = e.target.value; });
 let ht, held = false;
@@ -1039,7 +1098,8 @@ const screen = html => { $('#app').innerHTML = `<div class="center">${html}</div
 const langBlock = () => `<div class="grp" style="margin:0">Ngôn ngữ · Language · 언어 · 言語</div>${langPicker()}`;
 async function start() {
   if (!$('#sprite').innerHTML) try { $('#sprite').innerHTML = await (await fetch('/sprite.svg')).text(); } catch (e) {}
-  const join = (location.hash.match(/join=([a-z0-9]+)/) || [])[1];
+  const inTg = TG ? { initData: TG.initData, lang: LANG } : {};
+  let join = (location.hash.match(/join=([a-z0-9]+)/) || [])[1];
   let st; try { st = await api('GET', '/status'); } catch (e) { screen(`<h1>${tt('Chưa có mạng')}</h1><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>`); return; }
   if (st.setup) {
     const keep = id => document.getElementById(id)?.value || '';
@@ -1049,22 +1109,38 @@ async function start() {
     <div class="grp" style="margin:0">${tt('Tên của anh')}</div><input class="field" id="sn" placeholder="${tt('Họ và tên')}" value="${esc(old.sn)}">
     <div class="grp" style="margin:0">${tt('Nhiệm vụ')}</div><select class="field" id="sr"><option value="so">${tt('Giám thị công tác')}</option><option value="elder" ${old.sr === 'elder' ? 'selected' : ''}>${tt('Trưởng lão khác, được hội đồng trưởng lão giao')}</option></select>
     <div class="grp" style="margin:0">${tt('Mã cài đặt')}</div><input class="field" id="sk" placeholder="${tt('Mã đã đặt khi cài trên Cloudflare')}" value="${esc(old.sk)}" autocomplete="off">
-    <button class="btn pri" id="sgo">${ic('check')}${tt('Bắt đầu')}</button><div id="serr" style="color:var(--red)"></div>`);
-    $('#sgo').onclick = async () => { try { await api('POST', '/setup', { congregation: $('#sc').value, name: $('#sn').value, role: $('#sr').value, code: $('#sk').value.trim() }); location.hash = ''; start(); } catch (e) { $('#serr').textContent = e.message; } };
+    <button class="btn pri" id="sgo">${ic('check')}${tt('Bắt đầu')}</button><div id="serr" style="color:var(--red)">${st.tg?.error ? tt(st.tg.error) : ''}</div>`);
+    $('#sgo').onclick = async () => { try { await api('POST', '/setup', { congregation: $('#sc').value, name: $('#sn').value, role: $('#sr').value, code: $('#sk').value.trim(), ...inTg }); if (!TG) location.hash = ''; start(); } catch (e) { $('#serr').textContent = e.message; } };
     return;
   }
-  if (join) {
-    const old = document.getElementById('jn')?.value || '';
+  let tgName = '';
+  if (TG && !TOK) {
+    try { const r = await tgLogin(); if (r.join) { join = 'tg'; tgName = r.name; } else if (!r.token) { needInvite(); return; } }
+    catch (e) { screen(`${ic('lock')}<h1>${tt('Chưa vào được')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>${langBlock()}`); return; }
+  }
+  if (join && !TOK) {
+    const old = document.getElementById('jn')?.value || tgName;
     screen(`${langBlock()}${ic('users')}<h1>${tt('Chào mừng')}</h1><div style="color:var(--sub)">${st.name ? tt('Anh chị được mời vào app Tìm người Điếc của {n}.', { n: st.name }) : tt('Anh chị được mời vào app Tìm người Điếc.')}</div><div class="grp" style="margin:0">${tt('Tên của anh chị')}</div><input class="field" id="jn" placeholder="${tt('Họ và tên')}" value="${esc(old)}"><button class="btn pri" id="jgo">${ic('check')}${tt('Vào app')}</button><div id="jerr" style="color:var(--red)"></div>`);
-    $('#jgo').onclick = async () => { if (!$('#jn').value.trim()) { $('#jerr').textContent = t('Xin nhập tên'); return; } try { await api('POST', '/join', { token: join, name: $('#jn').value.trim() }); history.replaceState(null, '', '/'); start(); } catch (e) { $('#jerr').textContent = e.message; } };
+    $('#jgo').onclick = async () => { if (!$('#jn').value.trim()) { $('#jerr').textContent = t('Xin nhập tên'); return; } try { await api('POST', '/join', { ...(join === 'tg' ? {} : { token: join }), name: $('#jn').value.trim(), ...inTg }); if (!TG) history.replaceState(null, '', '/'); start(); } catch (e) { $('#jerr').textContent = e.message; } };
     return;
   }
   try { await load(); }
   catch (e) {
     if (e.status === 423) { screen(`${ic('lock')}<h1>${tt('App đang tạm khóa')}</h1><div style="color:var(--sub)">${tt('Trưởng lão đã tạm khóa app. Dữ liệu vẫn an toàn. Xin liên hệ trưởng lão.')}</div>${langBlock()}`); return; }
-    screen(`${ic('lock')}<h1>${tt('Cần link mời')}</h1><div style="color:var(--sub)">${tt('Xin trưởng lão gửi cho anh chị một link mời để vào app.')}</div>${langBlock()}`); return;
+    if (e.status !== 401) { screen(`<h1>${tt('Có lỗi')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>`); return; }
+    needInvite(st.tg?.bot); return;
   }
-  render(); flush();
+  const q = new URLSearchParams(location.search), tid = +q.get('t');
+  if (tid && terrById[tid]) stack = [['home'], ['terr', tid]]; else if (q.get('go') === 'admin' && (D.me.admin || D.me.confirm)) stack = [['home'], ['admin']];
+  if (location.search) history.replaceState(null, '', '/' + location.hash);
+  startLocate(); render(); flush();
+}
+const needInvite = bot => screen(`${ic(bot ? 'send' : 'lock')}<h1>${bot ? tt('Mở bằng Telegram') : tt('Cần link mời')}</h1><div style="color:var(--sub)">${bot ? tt('App này dùng trong Telegram. Nếu chưa có trong app, xin trưởng lão gửi cho anh chị một link mời.') : tt('Xin trưởng lão gửi cho anh chị một link mời để vào app.')}</div>${bot ? `<a class="btn pri" style="text-decoration:none" href="https://t.me/${esc(bot)}">${ic('send')}${tt('Mở Telegram')}</a>` : ''}${langBlock()}`);
+if (TG) {
+  const look = () => { document.documentElement.dataset.theme = TG.colorScheme; const c = TG.colorScheme === 'dark' ? '#000000' : '#F2F2F7'; if (tgv('6.1')) { try { TG.setHeaderColor(c); TG.setBackgroundColor(c); } catch (e) {} } };
+  TG.ready(); TG.expand(); look(); TG.onEvent('themeChanged', look);
+  if (tgv('7.7')) TG.disableVerticalSwipes(); // dragging the map must not close the app
+  if (tgv('6.1')) TG.BackButton.onClick(() => { if ($('#sheetroot').innerHTML) closeSheet(); else if ($('#dbar')) A.pendone(); else back(); });
 }
 start();
 }
