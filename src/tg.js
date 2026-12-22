@@ -84,7 +84,7 @@ export async function hook(req, env, db) {
   const mine = await db.prepare(`SELECT id FROM users WHERE tg_id=? AND removed=0`).bind(id).first();
   if (kind === 'i') {
     if (mine) return await reply('already'), 200;
-    const inv = await db.prepare(`SELECT hash FROM invites WHERE hash=? AND used=0`).bind(await sha(tok)).first();
+    const inv = await db.prepare(`SELECT hash FROM invites WHERE hash=? AND used=0 AND created>?`).bind(await sha(tok), new Date(Date.now() - 7 * 864e5).toISOString()).first();
     if (!inv) return await reply('bad'), 200;
     await db.prepare(`INSERT INTO tg_pending(tg_id,hash,created) VALUES(?,?,?) ON CONFLICT(tg_id) DO UPDATE SET hash=excluded.hash, created=excluded.created`).bind(id, inv.hash, new Date().toISOString()).run();
     await reply('invited');

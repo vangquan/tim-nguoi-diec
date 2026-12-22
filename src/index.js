@@ -140,8 +140,10 @@ async function api(req, env, url, ctx) {
   const body = M === 'GET' ? {} : await req.json().catch(() => ({}));
 
   // ----- first-time setup -----
+  // An invite left unused for a week stops working.
+  const fresh = () => new Date(Date.now() - 7 * 864e5).toISOString();
   const count = (await db.prepare(`SELECT COUNT(*) n FROM users`).first()).n;
-  if (p === '/status') return J({ setup: count === 0, name: await setting(db, 'congregation', ''), tg: await tg.ensure(env, db, url.origin) });
+  if (p === '/status') return J({ setup: count === 0, tg: await tg.ensure(env, db, url.origin) });
   // ----- opened inside Telegram: Telegram's signed data says who this is -----
   const who = 'initData' in body ? await tg.verify(env, body.initData) : null;
   if ('initData' in body && !who) return err(401, 'Telegram chưa xác nhận được. Xin đóng app rồi mở lại.');
@@ -150,8 +152,8 @@ async function api(req, env, url, ctx) {
   if (p === '/tg/login' && M === 'POST') {
     if (!who) return err(400, 'Thiếu dữ liệu');
     if (owner) return owner.until && owner.until < now().slice(0, 10) ? err(403, 'Quyền dùng app đã hết hạn') : tgSession(db, owner.id, [db.prepare(`UPDATE users SET lang=? WHERE id=?`).bind(lang, owner.id)]);
-    const inv = await db.prepare(`SELECT i.role FROM tg_pending t JOIN invites i ON i.hash=t.hash WHERE t.tg_id=? AND i.used=0`).bind(who.id).first();
-    return J({ join: !!inv, name: who.name });
+    const inv = await db.prepare(`SELECT i.role FROM tg_pending t JOIN invites i ON i.hash=t.hash WHERE t.tg_id=? AND i.used=0 AND i.created>?`).bind(who.id, fresh()).first();
+    return J({ join: !!inv, name: who.name, congregation: inv ? await setting(db, 'congregation', '') : '' });
   }
   if (owner && ['/join', '/setup'].includes(p)) return tgSession(db, owner.id);
   if (p === '/setup' && M === 'POST') {
@@ -171,7 +173,7 @@ async function api(req, env, url, ctx) {
   if (p === '/join' && M === 'POST') {
     const pend = who && !body.token ? await db.prepare(`SELECT hash FROM tg_pending WHERE tg_id=?`).bind(who.id).first() : null;
     const hash = pend ? pend.hash : await sha(String(body.token || ''));
-    const inv = await db.prepare(`UPDATE invites SET used=1 WHERE hash=? AND used=0 RETURNING *`).bind(hash).first();
+    const inv = await db.prepare(`UPDATE invites SET used=1 WHERE hash=? AND used=0 AND created>? RETURNING *`).bind(hash, fresh()).first();
     if (!inv) return err(404, 'Link mời đã dùng hoặc không đúng');
     const id = rid(), tok = rid(24);
     const add = db.prepare(`INSERT INTO users(id,name,role,admin,until,created,tg_id,lang) VALUES(?,?,?,?,?,?,?,?)`).bind(id, String(body.name || '').slice(0, 60) || 'Người dùng', inv.role, inv.admin, inv.until, now(), who ? who.id : null, lang);
@@ -215,6 +217,7 @@ async function api(req, env, url, ctx) {
       roles: ROLES,
       territories: ts.results.map(t => ({ ...t, geom: JSON.parse(t.geom) })),
       people, visits: vs.results, hist: hs.results,
+      invites: u.admin ? (await db.prepare(`SELECT COUNT(*) n FROM invites WHERE used=0 AND created>?`).bind(fresh()).first()).n : 0,
       tg: tg.token(env) ? { bot: await botName() } : null,
       users: us.results.filter(x => !x.removed).map(x => ({ id: x.id, name: x.name, role: x.role, roleName: ROLES[x.role], admin: !!x.admin, until: x.until, tg: !!x.tg_id })),
       settings: { congregation: await setting(db, 'congregation', ''), campaign: await setting(db, 'campaign', null), remind: await setting(db, 'remind', true), locked, boundary: await setting(db, 'boundary', null), cuts: await setting(db, 'cuts', []), stops: await setting(db, 'stops', []), wards: await setting(db, 'wards', {}) },
@@ -271,7 +274,7 @@ async function api(req, env, url, ctx) {
       ]);
       return J({ id: vid });
     }
-    if (sub === '/trash' && M === 'POST') { await db.prepare(`UPDATE people SET deleted_at=? WHERE id=?`).bind(now(), id).run(); return J({ ok: true }); }
+    if (sub === '/trash' && M === 'POST') { if (!u.admin) return err(403, 'Chỉ trưởng lão'); await db.prepare(`UPDATE people SET deleted_at=? WHERE id=?`).bind(now(), id).run(); return J({ ok: true }); }
     if (sub === '/restore' && M === 'POST') { if (!u.admin) return err(403, 'Chỉ trưởng lão'); await db.prepare(`UPDATE people SET deleted_at=NULL WHERE id=?`).bind(id).run(); return J({ ok: true }); }
     if (sub === '/erase' && M === 'POST') {
       if (!u.admin) return err(403, 'Chỉ trưởng lão');
@@ -285,7 +288,10 @@ async function api(req, env, url, ctx) {
     }
   }
   m = p.match(/^\/visits\/([a-z0-9]+)$/);
-  if (m && M === 'DELETE') { await db.prepare(`DELETE FROM visits WHERE id=?`).bind(m[1]).run(); return J({ ok: true }); }
+  if (m && M === 'DELETE') { // undo, right after saving; later only by an elder with admin rights
+    const v = await db.prepare(`SELECT at FROM visits WHERE id=?`).bind(m[1]).first();
+    if (v && !u.admin && Date.now() - Date.parse(v.at) > 6e5) return err(403, 'Không được phép');
+    await db.prepare(`DELETE FROM visits WHERE id=?`).bind(m[1]).run(); return J({ ok: true }); }
   if (p === '/demo' && M === 'DELETE') {
     if (!u.admin) return err(403, 'Chỉ trưởng lão');
     await db.batch([db.prepare(`DELETE FROM visits WHERE person_id IN (SELECT id FROM people WHERE demo=1)`), db.prepare(`DELETE FROM people WHERE demo=1`)]);
@@ -361,6 +367,7 @@ async function api(req, env, url, ctx) {
   }
 
   // ----- users and invites (admin) -----
+  if (p === '/invites' && M === 'DELETE') { if (!u.admin) return err(403, 'Chỉ trưởng lão'); await db.prepare(`DELETE FROM invites WHERE used=0`).run(); return J({ ok: true }); }
   if (p === '/invites' && M === 'POST') {
     if (!u.admin) return err(403, 'Chỉ trưởng lão');
     const tok = rid(20), role = ROLES[body.role] ? body.role : 'pub';
@@ -380,7 +387,11 @@ async function api(req, env, url, ctx) {
         db.prepare(`UPDATE territories SET status=CASE WHEN last_done IS NULL THEN 'none' ELSE 'done' END, by_user=NULL, by_id=NULL, given_by=NULL, status_date=last_done WHERE status='going' AND by_id=?`).bind(m[1]),
       ]);
     } else {
-      await db.prepare(`UPDATE users SET role=COALESCE(?,role), admin=COALESCE(?,admin) WHERE id=?`).bind(ROLES[body.role] ? body.role : null, body.admin == null ? null : body.admin ? 1 : 0, m[1]).run();
+const role = ROLES[body.role] ? body.role : null, until = role === 'subco' ? String(body.until || '').slice(0, 10) || null : null;
+      if (role === 'subco' && !until) return err(400, 'Xin chọn ngày hết quyền');
+      if (m[1] === u.id && !body.admin) return err(400, 'Không tự bỏ quyền quản lý của mình được'); // so the app always keeps one
+      if (!role) return err(400, 'Thiếu dữ liệu');
+      await db.batch([db.prepare(`UPDATE users SET role=?, admin=?, until=? WHERE id=? AND removed=0`).bind(role, body.admin ? 1 : 0, until, m[1]), db.prepare(`INSERT INTO log VALUES(?,?,?)`).bind(now(), u.name, 'Đổi quyền người dùng ' + m[1])]);
     }
     return J({ ok: true });
   }

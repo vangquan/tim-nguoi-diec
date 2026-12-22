@@ -27,7 +27,7 @@ Không hội thánh nào thấy dữ liệu của hội thánh khác, và ngư�
    Nên làm bước này trên iPad hoặc máy tính.
 7. **Kết nối Telegram** (xem phần dưới).
 8. **Mời người dùng**: Quản lý → Mời người dùng mới → chọn vai trò → gửi link qua Telegram.
-   Mỗi link dùng được một lần, cho một người.
+   Mỗi link dùng được một lần, cho một người, trong 7 ngày.
 
 Muốn trình diễn trước khi dùng thật: Quản lý → **Tạo người mẫu**. Khi bắt đầu dùng thật, bấm **Xóa người mẫu**.
 
