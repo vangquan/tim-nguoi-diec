@@ -340,7 +340,7 @@ let TS = null;
 const SIZE_LABEL = { small: 'Nhỏ', medium: 'Vừa', large: 'Lớn' };
 const SIZES3 = ['small', 'medium', 'large'];
 const fc = (f = []) => ({ type: 'FeatureCollection', features: f });
-const tsInit = () => { TS ||= { areas: [], draw: [], mode: 'search', results: null, sizes: {}, suggestSize: {}, suggest: [], hits: null, q: '', keep: D.territories.length > 0, erase: [], snap: true, wards: [] }; };
+const tsInit = () => { TS ||= { areas: [], mode: 'search', results: null, sizes: {}, suggestSize: {}, suggest: [], hits: null, q: '', keep: D.territories.length > 0, snap: true, tool: 'draw', open: null, hist: [], sides: null, wards: [] }; };
 const keeping = () => TS.keep && D.territories.length > 0;
 // the area the saved territories already cover (they share edges exactly, so joining is quick)
 let coverMemo = null;
@@ -381,10 +381,10 @@ function hitsHTML() {
    ${list.length ? `<button class="btn pri" data-act="hitsadd" ${n ? '' : 'disabled style="opacity:.5"'}>${ic('plus')}${tt('Thêm {n} nơi đã chọn', { n })}</button>` : ''}`;
 }
 const stateIcon = a => a.state === 'ready' ? `<span title="${tt('Sẵn sàng')}" style="color:var(--green)">${ic('circle-check')}</span>` : a.state === 'error' ? `<span style="color:var(--red)">${ic('triangle-alert')}</span>` : a.state === 'geom-ok' ? `<span style="color:var(--mute)">${ic('clock')}</span>` : '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>';
-const stateText = a => a.state === 'snap' ? 'Đang bám theo đường phố' : a.state === 'roads' && a.prog ? 'Đang tải đường · {a}/{b}' : a.state === 'error' ? (a.err === 'geom' ? 'Không tải được ranh giới' : 'Không tải được đường phố') : ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Đã dừng tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng' }[a.state] || '');
+const stateText = a => a.state === 'roads' && a.prog ? 'Đang tải đường · {a}/{b}' : a.state === 'error' ? (a.err === 'geom' ? 'Không tải được ranh giới' : 'Không tải được đường phố') : ({ geom: 'Đang tải ranh giới', 'geom-ok': 'Đã dừng tải đường', roads: 'Đang tải đường', ready: 'Sẵn sàng' }[a.state] || '');
 function chosenHTML() {
   const b = boundaryGeom(), ready = TS.areas.filter(a => a.state === 'ready').length;
-  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row" data-hl="ar:${a.key}">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s" id="st-${a.key}">${tt(stateText(a), a.prog || {})}</div></span>${a.state === 'error' || a.state === 'geom-ok' ? `<button class="btn" data-act="aretry" data-i="${i}" style="min-height:40px;font-size:15px">${ic('rotate-ccw')}${tt('Thử lại')}</button>` : ''}<button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}${TS.erase.map((x, i) => `<div class="row" data-hl="er:${x.key}"><span style="color:var(--red)">${x.state === 'snap' ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ic('eraser')}</span><span class="tx"><b>${esc(x.name)}</b><div class="s">${x.state === 'snap' ? tt('Đang bám theo đường phố') : tt('Phần này được bỏ ra')}</div></span><button class="btn" data-act="erm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('')}</div>
+  const list = TS.mode === 'search' ? `<div class="grp" style="margin:6px 4px 4px">${tt('Đã chọn {n} nơi', { n: TS.areas.length })}</div><div class="card">${TS.areas.map((a, i) => `<div class="row" data-hl="ar:${a.key}">${stateIcon(a)}<span class="tx"><b>${esc(a.name)}</b><div class="s" id="st-${a.key}">${tt(stateText(a), a.prog || {})}</div></span>${a.state === 'error' || a.state === 'geom-ok' ? `<button class="btn" data-act="aretry" data-i="${i}" style="min-height:40px;font-size:15px">${ic('rotate-ccw')}${tt('Thử lại')}</button>` : ''}<button class="btn" data-act="arm" data-i="${i}" style="min-height:40px" aria-label="${tt('Bỏ')}">${ic('x')}</button></div>`).join('') || `<div class="row s">${tt('Chưa chọn nơi nào.')}</div>`}</div>
    ${TS.suggest.length ? `<div class="grp" style="margin:6px 4px 4px">${tt('Lân cận · bấm để thêm')}</div><div class="chips">${TS.suggest.map(s => `<button class="chip" data-act="sadd" data-id="${s.id}" data-hl="sg:${s.id}" style="min-height:40px;background:var(--card);border:1.5px dashed #7A49C9">${s.pending ? '<span class="spin" style="width:16px;height:16px;border-width:2px"></span>' : ic('plus')}${s.hole ? tt('Chỗ trống · {n} km²', { n: s.km }) : s.sure ? esc(s.name) : `<span style="opacity:.65;font-style:italic">${s.name ? esc(s.name) : tt('Chưa rõ tên')}…</span>`}</button>`).join('')}<button class="chip" data-act="saddall" style="min-height:40px;background:#7A49C9;color:#fff">${ic('plus')}${tt('Thêm tất cả')}</button></div>` : TS.suggestBusy ? `<div class="note">${tt('Đang tìm nơi lân cận')}…</div>` : ''}` : '';
   return `${list}
   <div class="grp">${tt('Bước 2 · Tự chia khu vực')}</div>
@@ -403,13 +403,12 @@ function resultsHTML() {
   ${D.territories.length ? `<div class="note">${keeping() ? tt('{n} khu vực đã có giữ nguyên số và ranh giới. App chỉ chia những chỗ chưa có khu vực; số mới nối tiếp theo từng xã, phường.', { n: D.territories.length }) : tt('Lưu sẽ thay toàn bộ {n} khu vực hiện có. Người đã lưu được tự xếp lại vào khu vực mới.', { n: D.territories.length })}</div>` : ''}`;
 }
 let bMemo = null;
-function boundaryGeom() { // everything chosen or drawn, less what was rubbed out
+function boundaryGeom() { // everything chosen or drawn
   const g = readyAreas(); if (!g.length) return null;
-  const er = (TS.erase || []).filter(x => x.geom), sig = g.map(a => a.key).join() + '|' + er.map(x => x.key).join();
+  const sig = g.map(a => a.key).join();
   if (bMemo && bMemo[0] === sig) return bMemo[1];
   let u = g[0].geom;
   try { if (g.length > 1) u = T.union(T.featureCollection(g.map(a => T.feature(a.geom)))).geometry; } catch (e) {}
-  if (er.length) { try { const d = T.difference(T.featureCollection([T.feature(u), er.length === 1 ? T.feature(er[0].geom) : T.union(T.featureCollection(er.map(x => T.feature(x.geom))))])); u = d ? d.geometry : null; } catch (e) {} }
   bMemo = [sig, u]; return u;
 }
 // update the screen in place: no map rebuild, no lost typing
@@ -424,7 +423,6 @@ function refreshSetup() {
   m.getSource('b').setData(b ? T.feature(b) : fc());
   if (m.getSource('ch')) m.getSource('ch').setData(fc(readyAreas().map(a => ({ type: 'Feature', geometry: a.geom, properties: { id: a.key } }))));
   m.getSource('sg').setData(fc(TS.suggest.filter(s => s.geom).map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
-  m.getSource('pts').setData(fc(TS.draw.map(p => T.point(p))));
   drawSetupMap();
   if (m.getSource('cuts')) m.getSource('cuts').setData(TS.results ? cutsFC(TS.cuts) : fc());
   for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name', 'ch-fill']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
@@ -440,6 +438,7 @@ function fitSetup() {
   if (gs.length) m.fitBounds(bboxOf(gs), { padding: 30, duration: 400 });
 }
 MOUNT.setupTerr = () => {
+  TS.drawOn = false;
   const gs = TS.results ? TS.results.map(x => x.geom) : [...readyAreas().map(a => a.geom), ...TS.suggest.filter(s => s.geom).map(s => s.geom)];
   const m = makeMap($('#m'), { bounds: TS.cam ? null : gs.length ? bboxOf(gs) : D.territories.length ? bboxOf(D.territories.map(x => x.geom)) : null, center: TS.cam?.[0] || here(), zoom: TS.cam?.[1] || 12, people: false });
   m.on('moveend', () => { TS.cam = [m.getCenter(), m.getZoom()]; });
@@ -448,7 +447,7 @@ MOUNT.setupTerr = () => {
     m.addLayer({ id: 'sg-fill', type: 'fill', source: 'sg', paint: { 'fill-color': '#7A49C9', 'fill-opacity': 0.06 } });
     m.addLayer({ id: 'sg-line', type: 'line', source: 'sg', paint: { 'line-color': '#7A49C9', 'line-width': 2, 'line-dasharray': [2, 2] } });
     if (m.getStyle().glyphs) m.addLayer({ id: 'sg-name', type: 'symbol', source: 'sg', layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 14 }, paint: { 'text-color': '#5A2DA8', 'text-halo-color': '#fff', 'text-halo-width': 2 } });
-    m.on('click', 'sg-fill', e => { if (TS.mode === 'search' && !TS.results && !TS.lasso) addSuggested(e.features[0].properties.id); });
+    m.on('click', 'sg-fill', e => { if (!TS.results && !TS.drawOn) addSuggested(e.features[0].properties.id); });
     m.addSource('b', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'b-fill', type: 'fill', source: 'b', paint: { 'fill-color': '#0A60D0', 'fill-opacity': 0.14 } });
     m.addLayer({ id: 'b-line', type: 'line', source: 'b', paint: { 'line-color': '#0A60D0', 'line-width': 3 } });
@@ -458,24 +457,19 @@ MOUNT.setupTerr = () => {
     m.addLayer({ id: 'hl-fill', type: 'fill', source: 'hl', paint: { 'fill-color': '#FFD60A', 'fill-opacity': 0.35 } });
     m.addLayer({ id: 'hl-line', type: 'line', source: 'hl', paint: { 'line-color': '#FF9F0A', 'line-width': 4 } });
     const hov = (layer, pre) => {
-      m.on('mousemove', layer, e => { if (TS.results) return; m.getCanvas().style.cursor = layer === 'sg-fill' ? 'pointer' : ''; setHL(pre + e.features[0].properties.id); });
-      m.on('mouseleave', layer, () => { m.getCanvas().style.cursor = ''; setHL(null); });
+      m.on('mousemove', layer, e => { if (TS.results || TS.drawOn) return; m.getCanvas().style.cursor = layer === 'sg-fill' ? 'pointer' : ''; setHL(pre + e.features[0].properties.id); });
+      m.on('mouseleave', layer, () => { if (TS.drawOn) return; m.getCanvas().style.cursor = ''; setHL(null); });
     };
     hov('sg-fill', 'sg:'); hov('ch-fill', 'ar:');
     m.on('mousemove', 'terr-fill', e => { if (!TS || !TS.results) return; const w = e.features[0].properties.ward; if (w) setHL('wd:' + w); });
     m.on('mouseleave', 'terr-fill', () => { if (TS && TS.results) setHL(null); });
-    m.addSource('lasso', { type: 'geojson', data: fc() });
-    m.addLayer({ id: 'lasso', type: 'line', source: 'lasso', paint: { 'line-color': '#FF9F0A', 'line-width': 3, 'line-dasharray': [1, 1] } });
-    lassoWire(m); if (TS.lasso) lassoMode(true);
-    m.addSource('pts', { type: 'geojson', data: fc() });
-    m.addLayer({ id: 'pts', type: 'circle', source: 'pts', paint: { 'circle-radius': 6, 'circle-color': '#D70015', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    m.addSource('pen', { type: 'geojson', data: fc() });
+    m.addLayer({ id: 'pen-raw', type: 'line', source: 'pen', filter: ['==', ['get', 'k'], 'raw'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FF7A00', 'line-width': 3, 'line-opacity': 0.55 } });
+    m.addLayer({ id: 'pen-halo', type: 'line', source: 'pen', filter: ['==', ['get', 'k'], 'fit'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 9 } });
+    m.addLayer({ id: 'pen-fit', type: 'line', source: 'pen', filter: ['==', ['get', 'k'], 'fit'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#0A60D0', 'line-width': 5 } });
+    m.addLayer({ id: 'pen-end', type: 'circle', source: 'pen', filter: ['==', ['get', 'k'], 'end'], paint: { 'circle-radius': 10, 'circle-color': '#34C759', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    penWire(m);
     refreshSetup();
-  });
-  m.on('click', e => {
-    if (TS.mode !== 'draw' || TS.results) return;
-    TS.draw.push([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]);
-    refreshSetup();
-    const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length });
   });
 };
 
@@ -513,7 +507,7 @@ const NAMES = new Map(); // outline key -> area {id, name, level, parent}, or nu
 let facesAll = [], facesBusy = false, facesAgain = false, naming = false;
 async function refreshFaces() {
   if (!TS) return; if (facesBusy) { facesAgain = true; return; }
-  const ch = readyAreas(); if (!ch.length) { updateSuggest(); return; }
+  const ch = readyAreas(); if (!ch.some(a => !a.custom)) { updateSuggest(); return; }
   facesBusy = true; TS.suggestBusy = true; refreshSetup();
   const boxes = ch.map(a => { const b = T.bbox(T.feature(a.geom)); return [b[0] - 0.12, b[1] - 0.12, b[2] + 0.12, b[3] + 0.12]; });
   try { facesAll = await wcall('faces', [boxes]); } catch (e) {}
@@ -523,8 +517,8 @@ async function refreshFaces() {
 }
 function updateSuggest() {
   if (!TS) return;
-  const ch = readyAreas(); if (!ch.length) { TS.suggest = []; refreshSetup(); return; }
-  const chosen = new Set(TS.areas.map(a => a.id)), lv = ch[0].level;
+  const ch = readyAreas(), w0 = ch.find(a => !a.custom); if (!w0) { TS.suggest = []; refreshSetup(); return; }
+  const chosen = new Set(TS.areas.map(a => a.id)), lv = w0.level;
   // points every 50 m along the chosen edges, in a grid: an outline that comes near them touches the chosen area
   const G = 0.002, grid = new Set();
   for (const a of ch) for (const ring of (a.geom.type === 'Polygon' ? [a.geom.coordinates[0]] : a.geom.coordinates.map(p => p[0]))) for (let j = 1; j < ring.length; j++) {
@@ -546,7 +540,6 @@ function updateSuggest() {
   if (u) for (const poly of (u.type === 'Polygon' ? [u.coordinates] : u.coordinates)) for (const ring of poly.slice(1)) {
     const h = T.polygon([ring.slice().reverse()]), A = T.area(h); if (A < 20000) continue;
     if (list.some(x => !x.hole && T.booleanPointInPolygon(x.pt, h))) continue;
-    if ((TS.erase || []).some(x => x.geom && T.booleanPointInPolygon(T.pointOnFeature(h), T.feature(x.geom)))) continue;
     const pt = T.pointOnFeature(h).geometry.coordinates;
     list.push({ id: 'hole:' + pt[0].toFixed(4) + ',' + pt[1].toFixed(4), geom: h.geometry, pt, hole: true, sure: true, km: (A / 1e6).toFixed(1) });
   }
@@ -566,23 +559,13 @@ async function nameQueue() {
   naming = false;
 }
 let customN = 0;
-function addCustom(geom, name, snapIt, hole) { // a drawn shape or a gap; drawn shapes are first moved onto the streets
-  const a = { id: 'c' + Date.now() + (customN++), key: 'c' + Date.now() + customN, name, level: 0, geom: snapIt ? null : geom, state: snapIt ? 'snap' : 'roads', custom: true, hole };
-  TS.areas.push(a); refreshSetup();
-  const go = () => { if (!TS || !TS.areas.includes(a)) return; loadRoads(a); refreshFaces(); refreshSetup(); };
-  if (!snapIt) return go();
-  wcall('snap', [geom]).then(g => { a.geom = g || geom; go(); }).catch(() => { a.geom = geom; go(); });
-}
-function addErase(geom) {
-  const e = { key: 'e' + Date.now(), name: t('Xóa bớt {n}', { n: TS.erase.length + 1 }), geom: null, state: TS.snap !== false ? 'snap' : 'ready' };
-  TS.erase.push(e); refreshSetup();
-  const done = g => { e.geom = g || geom; e.state = 'ready'; updateSuggest(); refreshSetup(); };
-  if (TS.snap === false) return done(geom);
-  wcall('snap', [geom]).then(done).catch(() => done(geom));
+function addCustom(geom, name) { // a gap between chosen places: used as it is, no lookup
+  const a = { id: 'c' + Date.now() + (customN++), key: 'c' + Date.now() + customN, name, level: 0, geom, state: 'roads', custom: true };
+  TS.areas.push(a); loadRoads(a); refreshFaces(); refreshSetup();
 }
 async function addSuggested(id) {
   const s = TS.suggest.find(x => String(x.id) === String(id)); if (!s) return;
-  if (s.hole) { addCustom(s.geom, t('Chỗ trống · {n} km²', { n: s.km }), false, true); return; }
+  if (s.hole) { addCustom(s.geom, t('Chỗ trống · {n} km²', { n: s.km })); return; }
   if (!s.rel) {
     s.pending = true; refreshSetup();
     try { const r = await Geo.areaAt(s.pt, 3); NAMES.set(s.id, r); if (r) { s.rel = r.id; s.name = r.name; s.level = r.level; s.parent = r.parent; } } catch (e) {}
@@ -591,39 +574,114 @@ async function addSuggested(id) {
   }
   addArea(s.rel, s.name, s.level, null, s.parent);
 }
-// lasso: drag round any place on the map to add it (like the lasso in drawing apps)
+// ----- the pen: scribble the outline, it settles on the roads you can see -----
+// One tool for everything: a round draws the area, a stroke over the edge redraws that stretch (outwards adds, inwards removes).
+let DW = null, dSeq = 0; const dJobs = {};
+function dcall(fn, ...args) { // its own worker, so drawing never waits for street loading
+  if (!DW) { DW = new Worker('/geo-worker.js'); DW.onmessage = ({ data }) => { if (data.say) return; const j = dJobs[data.id]; delete dJobs[data.id]; if (j) data.error ? j.no(new Error(data.error)) : j.ok(data.result); }; }
+  return new Promise((ok, no) => { const id = ++dSeq; dJobs[id] = { ok, no }; DW.postMessage({ id, fn, args }); });
+}
+const km2 = g => g ? T.area(T.feature(g)) / 1e6 : 0;
+const kmTxt = n => (n < 10 ? n.toFixed(n < 1 ? 2 : 1) : String(Math.round(n))).replace('.', LANG === 'vi' ? ',' : '.');
+const remember = () => { TS.hist.push({ areas: TS.areas.slice(), open: TS.open, sides: TS.sides }); if (TS.hist.length > 40) TS.hist.shift(); };
+function setShape(geom) { // the drawn outline takes the place of everything chosen so far
+  TS.areas = geom ? [{ id: 'c' + Date.now(), key: 'c' + Date.now() + (customN++), name: t('Vùng đã vẽ · {n} km²', { n: kmTxt(km2(geom)) }), level: 0, geom, state: 'drawn', custom: true }] : [];
+  TS.open = null; TS.sides = null; loadQ.length = 0; updateSuggest();
+}
+function undoShape() { const h = TS.hist.pop(); if (!h) return; TS.areas = h.areas; TS.open = h.open; TS.sides = h.sides; updateSuggest(); refreshSetup(); penShow(); drawBar(); if (!TS.drawOn) settle(); }
+function settle() { // after drawing: load the streets and name the roads along the outline
+  for (const a of TS.areas) if (a.state === 'drawn') loadRoads(a);
+  const b = boundaryGeom(); if (b && !TS.sides && TS.areas.every(a => a.custom)) dcall('sides', b).then(r => { if (TS && boundaryGeom() === b) { TS.sides = r; refreshSetup(); } }).catch(() => {});
+  refreshSetup();
+}
+const DEMO = `<svg class="pendemo" viewBox="0 0 84 60" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M0 14H84M0 46H84M16 0V60M66 0V60M41 0V60M0 30H84" stroke="light-dark(#D1D1D6,#55555A)" stroke-width="3"/><path class="p1" pathLength="100" d="M20 11C32 17 50 9 62 17S70 38 63 44 34 42 21 49 13 24 20 11" stroke="#FF7A00" stroke-width="2.5"/><path class="p2" pathLength="100" d="M16 14H66V46H16Z" stroke="#0A60D0" stroke-width="4"/></g></svg>`;
 function toolsHTML() {
-  if (TS.lasso) return `<div class="card pad" style="display:flex;gap:10px;align-items:center;border:2px solid ${TS.lasso === 'erase' ? '#FF3B30' : '#FF9F0A'}">${ic(TS.lasso === 'erase' ? 'eraser' : 'lasso')}<div style="flex:1;font-size:15px">${TS.lasso === 'erase' ? tt('Kéo ngón tay hoặc chuột vòng quanh chỗ muốn bỏ ra. Thả ra là xong.') : tt('Kéo ngón tay hoặc chuột vòng quanh chỗ muốn thêm trên bản đồ. Thả ra là xong.')}</div><button class="btn" data-act="lasso" data-v="" style="min-height:40px">${tt('Hủy')}</button></div>`;
-  return `<div class="grid2"><button class="btn" data-act="lasso" data-v="add">${ic('lasso')}${tt('Khoanh thêm')}</button><button class="btn" data-act="lasso" data-v="erase" ${readyAreas().length ? '' : 'disabled style="opacity:.5"'}>${ic('eraser')}${tt('Xóa bớt')}</button></div>
-   <div class="seg"><button data-act="tsnap" data-v="1" aria-pressed="${TS.snap !== false}">${ic('signpost')}${tt('Bám theo đường phố')}</button><button data-act="tsnap" data-v="0" aria-pressed="${TS.snap === false}">${ic('pen-line')}${tt('Theo nét vẽ')}</button></div>
-   <div class="note" style="margin-top:-4px">${TS.snap !== false ? tt('Cứ khoanh rộng tay: app tự đưa ranh giới về những con đường gần nhất.') : tt('Ranh giới đi đúng theo nét anh vẽ.')}</div>`;
+  const b = boundaryGeom(), wards = readyAreas().some(a => !a.custom), S = TS.sides, saved = !b && !TS.keep && D.settings.boundary;
+  const side = (k, n) => S[k].length ? `<div class="row" style="min-height:0;padding:8px 14px;align-items:baseline"><b style="width:52px;flex:none">${tt(n)}</b><span class="tx">${S[k].map(esc).join(' · ')}</span></div>` : '';
+  return `${b ? '' : `<div class="card pad" style="display:flex;gap:14px;align-items:center">${DEMO}<div style="flex:1">${tt('Vẽ một vòng quanh vùng của hội thánh, không cần chính xác. Đường vẽ tự về những con đường đang thấy trên bản đồ.')}</div></div>`}
+   <button class="btn pri" data-act="pen">${ic('pencil')}${b ? tt('Sửa ranh giới trên bản đồ') : tt('Vẽ ranh giới')}</button>
+   ${saved ? `<button class="btn" data-act="pensaved">${ic('map')}${tt('Bắt đầu từ ranh giới đang có')}</button>` : ''}
+   ${wards ? `<button class="btn" data-act="penroads" ${TS.toRoads ? 'disabled' : ''}>${TS.toRoads ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ic('signpost')}${tt('Đưa ranh giới về các đường lớn')}</button>` : ''}
+   ${TS.hist.length ? `<button class="btn" data-act="penundo">${ic('undo-2')}${tt('Hoàn tác')}</button>` : ''}
+   ${S && ['N', 'E', 'S', 'W'].some(k => S[k].length) ? `<div class="grp" style="margin:6px 4px 0">${tt('Ranh giới đi theo')}</div><div class="card" style="padding:6px 0">${side('N', 'Bắc')}${side('E', 'Đông')}${side('S', 'Nam')}${side('W', 'Tây')}</div>` : ''}`;
 }
-function lassoMode(on) { // on: 'add', 'erase' or false
-  TS.lasso = on || false; const m = maps[0]; refreshSetup();
-  if (!m) return;
-  const box = m.getCanvasContainer();
-  if (on) { m.dragPan.disable(); m.touchZoomRotate.disable(); m.doubleClickZoom.disable(); box.style.touchAction = 'none'; box.style.cursor = 'crosshair'; }
-  else { m.dragPan.enable(); m.touchZoomRotate.enable(); m.touchZoomRotate.disableRotation(); m.doubleClickZoom.enable(); box.style.touchAction = ''; box.style.cursor = ''; if (m.getSource('lasso')) m.getSource('lasso').setData(fc()); }
+function drawBar() {
+  const el = $('#dbar'); if (!el || !TS) return;
+  const b = boundaryGeom(), z = maps[0].getZoom();
+  const hint = TS.tool === 'move' ? tt('Kéo để di chuyển bản đồ.') : TS.open ? tt('Vẽ tiếp từ chấm xanh. Về tới chấm kia là khép vòng.') : b ? tt('Vẽ lại đoạn mép muốn sửa: vẽ ra ngoài là thêm, vẽ vào trong là bớt.') : tt('Vẽ một vòng quanh vùng của hội thánh. Vẽ từng đoạn cũng được.');
+  el.innerHTML = `<div class="dtop"><div class="dhint">${!b && !TS.open && TS.tool !== 'move' ? DEMO : ''}<span>${hint}</span>${TS.busyPen ? '<span class="spin" style="width:20px;height:20px;border-width:2px;flex:none"></span>' : ''}</div>${TS.open ? `<button class="btn grn" data-act="penclose">${ic('check')}${tt('Khép vòng')}</button>` : ''}</div>
+   <div class="dzoom"><button class="btn" data-act="penzoom" data-v="1" aria-label="${tt('Phóng to')}">${ic('plus')}</button><button class="btn" data-act="penzoom" data-v="-1" aria-label="${tt('Thu nhỏ')}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+   <div class="dbot"><div class="dlevel">${ic('signpost')}${TS.snap ? (z < 13 ? tt('Đang bám đường lớn · phóng to để bám đường nhỏ') : z < 15.2 ? tt('Đang bám cả đường nhỏ · thu nhỏ để chỉ bám đường lớn') : tt('Đang bám cả ngõ')) : tt('Đi đúng theo nét vẽ')}</div>
+   <div class="drow"><div class="seg"><button data-act="pentool" data-v="draw" aria-pressed="${TS.tool !== 'move'}">${ic('pencil')}${tt('Vẽ')}</button><button data-act="pentool" data-v="move" aria-pressed="${TS.tool === 'move'}">${ic('map')}${tt('Di chuyển')}</button></div>
+   <button class="btn" data-act="penundo" ${TS.hist.length ? '' : 'disabled'}>${ic('undo-2')}${tt('Hoàn tác')}</button><button class="btn" data-act="pensnap" aria-pressed="${TS.snap}">${ic(TS.snap ? 'circle-check' : 'signpost')}${tt('Bám đường')}</button><button class="btn pri" data-act="pendone">${ic('check')}${tt('Xong')}</button></div></div>`;
 }
-function lassoWire(m) {
-  const box = m.getCanvasContainer(); let pts = null;
-  const at = e => { const r = box.getBoundingClientRect(), ll = m.unproject([e.clientX - r.left, e.clientY - r.top]); return [ll.lng, ll.lat]; };
-  const draw = () => m.getSource('lasso') && m.getSource('lasso').setData(pts && pts.length > 1 ? T.lineString([...pts, pts[0]]) : fc());
-  box.addEventListener('pointerdown', e => { if (!TS || !TS.lasso) return; e.preventDefault(); box.setPointerCapture(e.pointerId); pts = [at(e)]; });
-  box.addEventListener('pointermove', e => { if (!pts) return; const p = at(e), q = pts[pts.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.00002) { pts.push(p); draw(); } });
-  box.addEventListener('pointerup', () => {
-    if (!pts) return; const ring = pts; pts = null;
-    if (ring.length < 6) { draw(); return; }
-    let g = null;
-    try {
-      const poly = T.simplify(T.polygon([[...ring, ring[0]]]), { tolerance: 0.00003, highQuality: true });
-      const parts = T.unkinkPolygon(poly).features.filter(f => T.area(f) > 2000);
-      g = parts.length > 1 ? T.union(T.featureCollection(parts)).geometry : parts[0] && parts[0].geometry;
-    } catch (x) { g = null; }
-    const kind = TS.lasso; lassoMode(false);
-    if (!g) return;
-    if (kind === 'erase') addErase(g); else addCustom(g, t('Chỗ tự khoanh {n}', { n: TS.areas.filter(a => a.custom && !a.hole).length + 1 }), TS.snap !== false);
+function penShow(raw, fit) { // the stroke in hand, the road line it settles on, and the ends of an unfinished outline
+  const m = maps[0]; if (!m || !m.getSource('pen') || !TS) return;
+  const L = (c, k) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: c }, properties: { k } }), out = [];
+  if (TS.drawOn) {
+    if (fit && fit.length > 1) out.push(L(fit, 'fit')); if (TS.open && !(fit && fit.length > TS.open.length)) out.push(L(TS.open, 'fit'));
+    if (raw && raw.length > 1) out.push(L(raw, 'raw'));
+    if (TS.open) for (const p of [TS.open[0], TS.open[TS.open.length - 1]]) out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: p }, properties: { k: 'end' } });
+  }
+  m.getSource('pen').setData(fc(out));
+}
+function penMode(on) {
+  const m = maps[0]; if (!m) return;
+  TS.drawOn = on; const el = $('#m'), box = m.getCanvasContainer();
+  el.classList.toggle('drawing', on); setHL(null);
+  let bar = $('#dbar'); if (on && !bar) { bar = document.createElement('div'); bar.id = 'dbar'; el.append(bar); } if (!on && bar) bar.remove();
+  const pen = on && TS.tool !== 'move';
+  for (const h of ['dragPan', 'touchZoomRotate', 'doubleClickZoom']) m[h][pen ? 'disable' : 'enable'](); if (!pen) m.touchZoomRotate.disableRotation();
+  box.style.touchAction = pen ? 'none' : ''; box.style.cursor = pen ? 'crosshair' : '';
+  m.resize(); refreshSetup(); penShow(); drawBar(); if (on) penWarm();
+}
+function penWarm() { const m = maps[0]; if (m && TS && TS.drawOn) { const b = m.getBounds(); dcall('warm', [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], m.getZoom()).catch(() => {}); } }
+function penWire(m) {
+  const box = m.getCanvasContainer(), fingers = new Map(); let pts = null, pan = null, busyP = false, again = false, fit = null, seq = 0;
+  const xy = e => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const at = e => { const l = m.unproject(xy(e)); return [+l.lng.toFixed(7), +l.lat.toFixed(7)]; };
+  const opts = x => ({ mpp: 40075016.7 * Math.cos(m.getCenter().lat * Math.PI / 180) / (512 * 2 ** m.getZoom()), zoom: m.getZoom(), snap: TS.snap, geom: boundaryGeom(), open: TS.open, ...x });
+  const live = async () => { // show the road line while the hand is still moving; always the newest stroke, never a queue
+    if (busyP) { again = true; return; } busyP = true; const my = seq;
+    try { const r = await dcall('stroke', pts, opts({ preview: true })); if (my === seq && pts && r) { fit = r.line; penShow(pts, fit); } } catch (e) {}
+    busyP = false; if (again && pts) { again = false; live(); }
+  };
+  const two = () => { const [a, b] = [...fingers.values()]; return { c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 }; };
+  const on = () => TS && TS.drawOn && TS.tool !== 'move';
+  box.addEventListener('contextmenu', e => { if (on()) e.preventDefault(); });
+  box.addEventListener('pointerdown', e => {
+    if (!on()) return; e.preventDefault(); box.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, xy(e));
+    if (fingers.size === 2) { pts = null; seq++; penShow(); pan = two(); return; } // a second finger moves and zooms the map
+    if (e.button > 0) { pan = { c: xy(e), d: 0 }; return; }                        // so does the right mouse button
+    if (fingers.size > 1 || TS.busyPen) return;
+    pts = [at(e)]; fit = null; seq++;
   });
+  box.addEventListener('pointermove', e => {
+    if (!fingers.has(e.pointerId)) return; fingers.set(e.pointerId, xy(e));
+    if (pan) { const n = pan.d ? (fingers.size > 1 ? two() : null) : { c: xy(e), d: 0 }; if (!n) return; m.panBy([pan.c[0] - n.c[0], pan.c[1] - n.c[1]], { duration: 0 }); if (n.d) m.jumpTo({ zoom: m.getZoom() + Math.log2(n.d / pan.d), around: m.unproject(n.c) }); pan = n; return; }
+    if (!pts) return;
+    for (const c of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) { const p = at(c), a = m.project(p), b = m.project(pts[pts.length - 1]); if (Math.hypot(a.x - b.x, a.y - b.y) > 3) pts.push(p); }
+    penShow(pts, fit); if (TS.snap && pts.length > 6) live();
+  });
+  const up = async e => {
+    fingers.delete(e.pointerId); if (pan) { if (!fingers.size) { pan = null; } else if (pan.d && fingers.size < 2) pan.d = pan.d; if (!fingers.size) penWarm(); return; }
+    if (!pts) return; const st = pts; pts = null; seq++; again = false;
+    const a = m.project(st[0]); if (e.type === 'pointercancel' || st.length < 3 || Math.max(...st.map(p => { const q = m.project(p); return Math.hypot(q.x - a.x, q.y - a.y); })) < 24) { penShow(); return; }
+    TS.busyPen = true; drawBar(); penShow(st, fit); const me = TS;
+    let r = null, err = null; try { r = await dcall('stroke', st, opts()); } catch (x) { err = x; }
+    if (TS !== me) return; TS.busyPen = false;
+    if (err) toast(t('Không tải được bản đồ. Kiểm tra mạng rồi vẽ lại.'));
+    else if (!r || r.kind === 'none' || (r.kind === 'new' && !r.geom)) toast(t('Nét vẽ chưa chạm vào ranh giới. Bắt đầu và kết thúc ở mép vùng xanh.'));
+    else {
+      remember();
+      if (r.kind === 'open') TS.open = r.line;
+      else { setShape(r.geom); if (r.delta !== undefined) toast(t(r.delta >= 0 ? 'Đã thêm {n} km²' : 'Đã bớt {n} km²', { n: kmTxt(Math.abs(r.delta) / 1e6) }), undoShape); }
+    }
+    refreshSetup(); penShow(); drawBar();
+  };
+  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+  m.on('moveend', () => { if (TS && TS.drawOn) { drawBar(); if (!pan) penWarm(); } });
 }
 // wards: the drawn area is grouped by ward or commune, so each is divided on its own and named by a short code (HĐ-01)
 const WARDGEO = new Map(); // ward id -> exact outline
@@ -690,7 +748,7 @@ function setHL(code) {
   const m = maps[0]; if (!m || !m.getSource('hl') || !TS) return;
   let g = null;
   const [k, id] = code ? [code.slice(0, 2), code.slice(3)] : [];
-  if (code) g = k === 'sg' ? TS.suggest.find(x => x.id === id)?.geom : k === 'wd' ? TS.wards.find(w => w.key === id)?.geom : k === 'er' ? TS.erase.find(x => x.key === id)?.geom : TS.areas.find(a => a.key === id)?.geom;
+  if (code) g = k === 'sg' ? TS.suggest.find(x => x.id === id)?.geom : k === 'wd' ? TS.wards.find(w => w.key === id)?.geom : TS.areas.find(a => a.key === id)?.geom;
   m.getSource('hl').setData(g ? T.feature(g) : fc());
   const lit = k === 'wd' ? id : null; if (TS.results && lit !== (TS.litWard || null)) { TS.litWard = lit; drawSetupMap(); }
   document.querySelectorAll('[data-hl].hov').forEach(e => e.classList.remove('hov'));
@@ -834,10 +892,23 @@ const A = {
   undemo: async () => { await api('DELETE', '/demo'); await load(); render(); toast(t('Đã xóa người mẫu')); },
   tip: () => sheet(`<h2>${tt('Video ký hiệu cho từng nút')}</h2><div>${tt('Giữ ngón tay lên một nút khoảng nửa giây để xem video ký hiệu giải thích nút đó.')}</div><div class="note">${tt('Video đang được quay; hiện chỉ có khung trống.')}</div><button class="btn pri" data-act="x">${tt('Đã hiểu')}</button>`),
   slv: (e, el) => slv(el.dataset.n),
-  tmode: (e, el) => { TS.mode = el.dataset.v; render(); },
-  lasso: (e, el) => lassoMode(el.dataset.v || false),
-  erm: (e, el) => { TS.erase.splice(+el.dataset.i, 1); updateSuggest(); refreshSetup(); },
-  tsnap: (e, el) => { TS.snap = el.dataset.v === '1'; refreshSetup(); },
+  pen: () => { TS.tool = 'draw'; penMode(true); },
+  pendone: () => { if (TS.open) { toast(t('Ranh giới chưa khép vòng. Vẽ tiếp hoặc bấm Khép vòng.')); return; } penMode(false); settle(); fitSetup(); },
+  pentool: (e, el) => { TS.tool = el.dataset.v; penMode(true); },
+  pensnap: () => { TS.snap = !TS.snap; drawBar(); },
+  penzoom: (e, el) => maps[0].zoomTo(maps[0].getZoom() + +el.dataset.v, { duration: 200 }),
+  penundo: () => undoShape(),
+  penclose: async () => {
+    const o = TS.open; if (!o || TS.busyPen) return; TS.busyPen = true; drawBar(); const m = maps[0], me = TS;
+    try { const r = await dcall('stroke', [o[o.length - 1], o[0]], { mpp: 40075016.7 * Math.cos(m.getCenter().lat * Math.PI / 180) / (512 * 2 ** m.getZoom()), zoom: m.getZoom(), snap: TS.snap, open: o, close: true }); if (TS !== me) return; if (r.geom) { remember(); setShape(r.geom); } } catch (x) { toast(t('Không tải được bản đồ. Kiểm tra mạng rồi vẽ lại.')); }
+    TS.busyPen = false; refreshSetup(); penShow(); drawBar();
+  },
+  pensaved: () => { remember(); setShape(D.settings.boundary); refreshSetup(); penMode(true); fitSetup(); },
+  penroads: async () => {
+    const b = boundaryGeom(), me = TS; if (!b) return; TS.toRoads = true; refreshSetup();
+    try { const g = await dcall('toRoads', b); if (TS !== me) return; if (boundaryGeom() === b) { remember(); setShape(g); settle(); toast(t('Đã đưa ranh giới về các đường lớn'), undoShape); } } catch (x) { toast(t('Không tải được bản đồ. Kiểm tra mạng rồi vẽ lại.')); }
+    me.toRoads = false; refreshSetup();
+  },
   tkeep: (e, el) => { TS.keep = el.dataset.v === '1'; render(); },
   asearch: async () => {
     const q = $('#aq').value.trim(); TS.q = q; if (!q) return;
@@ -868,8 +939,6 @@ const A = {
   aretry: (e, el) => { const a = TS.areas[+el.dataset.i]; if (!a) return; if (a.err === 'geom') { a.state = 'geom'; loadQ.push(a); pumpLoad(); } else loadRoads(a); refreshSetup(); },
   saddall: async () => { for (const s of [...TS.suggest]) await addSuggested(s.id); },
   arm: (e, el) => { const a = TS.areas.splice(+el.dataset.i, 1)[0]; const qi = loadQ.indexOf(a); if (qi >= 0) loadQ.splice(qi, 1); updateSuggest(); refreshSetup(); },
-  dundo: () => { TS.draw.pop(); refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: TS.draw.length }); },
-  dclear: () => { TS.draw = []; refreshSetup(); const n = $('#dcount'); if (n) n.textContent = t('{n} điểm', { n: 0 }); },
   tbuild: async (e, el) => {
     const fresh = !!el.dataset.fresh;
     const say = progressSheet();

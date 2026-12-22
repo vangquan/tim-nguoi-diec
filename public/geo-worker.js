@@ -1,6 +1,6 @@
 // Heavy territory work runs here so the page never freezes.
 // Streets, lanes and paths come from the map tiles, per ward as soon as the ward is chosen, and are kept for 30 days.
-importScripts('/vendor/turf.min.js', '/vendor/vector-tile.js', '/geo.js');
+importScripts('/vendor/turf.min.js', '/vendor/vector-tile.js', '/geo.js', '/trace.js');
 const DB = 'tnd-geo', ST = 'prep', KEEP = 30 * 864e5;
 const db = () => new Promise((ok, no) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore(ST); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const get = async k => { try { const d = await db(); return await new Promise(ok => { const q = d.transaction(ST).objectStore(ST).get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }); } catch (e) { return null; } };
@@ -52,8 +52,8 @@ onmessage = async ({ data: { id, fn, args } }) => {
       for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
       groups = wards || null;
       result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
-    } else if (fn === 'snap') {
-      result = await Geo.snap(args[0], say);
+    } else if (fn === 'stroke' || fn === 'toRoads' || fn === 'sides' || fn === 'warm') {
+      result = await Geo[fn](...args);
     } else if (fn === 'faces') {
       result = await Geo.adminFaces(args[0]);
     } else if (fn === 'divide') {

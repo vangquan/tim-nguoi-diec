@@ -637,49 +637,6 @@
     for (const g of L.slice(1)) { try { acc = T.union(T.featureCollection([acc, g])) || acc; } catch (e) {} }
     return acc;
   }
-  // ---- a shape drawn by hand, moved onto the streets: every block whose middle is inside the shape is taken whole ----
-  const SNAP_STREETS = new RegExp('^(' + MAJOR + '|residential|unclassified|living_street|pedestrian)$');
-  async function snap(shape, say = () => {}) {
-    const f = T.feature(shape), b = T.bbox(f), pad = 0.012;
-    const box = T.bboxPolygon([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
-    const rd = await roads(box.geometry, say);
-    say('Đang bám theo đường phố', 0.6);
-    const ways = rd.minor.elements.filter(e => e.type === 'way' && SNAP_STREETS.test(e.tags.highway || ''));
-    const used = new Set(); for (const w of ways) for (const n of w.nodes) used.add(n);
-    const faces = graphFaces({ elements: [...rd.minor.elements.filter(e => e.type === 'node' && used.has(e.id)), ...ways] }, box).filter(g => T.area(g) > 300);
-    const join = list => !list.length ? null : list.length === 1 ? list[0] : (joinFaces(list) || T.union(T.featureCollection(list)));
-    // a block is taken when most of it lies inside the shape
-    const fb = T.bbox(f), near = faces.filter(g => { const gb = T.bbox(g); return !(gb[2] < fb[0] || gb[0] > fb[2] || gb[3] < fb[1] || gb[1] > fb[3]); });
-    const inside = near.filter(g => {
-      if (g.geometry.coordinates[0].every(p => T.booleanPointInPolygon(p, f))) return true;
-      try { const x = T.intersect(T.featureCollection([g, f])); return !!x && T.area(x) >= 0.5 * T.area(g); } catch (e) { return T.booleanPointInPolygon(T.pointOnFeature(g), f); }
-    });
-    const parts = [];
-    const u = join(inside); if (u) parts.push(u);
-    // where streets do not close a block (new towns, fields), lanes and paths may: use those blocks there,
-    // and only where even those are missing keep the line as drawn
-    try {
-      const fine = near.length ? T.union(T.featureCollection(near)) : null;
-      const lw = rd.minor.elements.filter(e => e.type === 'way' && roadFactor(e.tags || {}) > 0);
-      const lu = new Set(); for (const w of lw) for (const n of w.nodes) lu.add(n);
-      const lanes = graphFaces({ elements: [...rd.minor.elements.filter(e => e.type === 'node' && lu.has(e.id)), ...lw] }, box)
-        .filter(g => { const gb = T.bbox(g); return T.area(g) > 300 && !(gb[2] < fb[0] || gb[0] > fb[2] || gb[3] < fb[1] || gb[1] > fb[3]); })
-        .filter(g => !fine || !T.booleanPointInPolygon(T.pointOnFeature(g), fine));
-      for (const g of lanes) {
-        if (g.geometry.coordinates[0].every(p => T.booleanPointInPolygon(p, f))) { parts.push(g); continue; }
-        let inA = 0; try { const x = T.intersect(T.featureCollection([g, f])); inA = x ? T.area(x) : 0; } catch (e) {}
-        if (inA >= 0.5 * T.area(g)) parts.push(g);
-      }
-      const known = [fine, ...lanes].filter(Boolean);
-      const kn = safeUnion(known), rest = kn ? T.difference(T.featureCollection([f, kn])) : f;
-      if (rest) for (const g of T.flatten(rest).features) if (T.area(g) > 5000) parts.push(g);
-    } catch (e) {}
-    if (!parts.length) return null;
-    let out = safeUnion(parts); if (!out) return null;
-    out = T.feature(fillHoles(out.geometry));
-    return out.geometry;
-  }
-
   // ---- divide ward by ward: territories never cross from one ward or commune into the next ----
   function divideWards(prep, wards, sizes) { // wards: [{key, geom}]; sizes: {key: size}
     const atoms = prep.atoms, n = atoms.length;
@@ -794,5 +751,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { snap, divideWards, joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { tileTemplate, clipLine, safeUnion, fillHoles, divideWards, joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);

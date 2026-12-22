@@ -91,3 +91,23 @@ select.field{appearance:auto}
 @media (min-width:900px){#app{max-width:1100px}.wide{display:grid;grid-template-columns:380px minmax(0,1fr);gap:16px;align-items:start}.wide .bigmap{height:calc(100vh - 100px);position:sticky;top:70px}}
 .spin{width:28px;height:28px;border-radius:50%;border:3px solid var(--fill);border-top-color:var(--blue);animation:spin .9s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.bigmap{position:relative}
+.bigmap.drawing,.wide .bigmap.drawing{position:fixed;inset:0;height:100vh;height:100dvh;margin:0!important;border-radius:0;z-index:15}
+#dbar{position:absolute;inset:0;pointer-events:none;z-index:3;display:flex;flex-direction:column;justify-content:space-between;padding:calc(10px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom))}
+#dbar .btn,#dbar .seg,#dbar .dhint,#dbar .dlevel{pointer-events:auto;box-shadow:0 2px 10px rgba(0,0,0,.22)}
+#dbar .btn:not(.pri):not(.grn){background:var(--card)}#dbar .btn:disabled{color:var(--mute)}
+.dtop{display:flex;flex-direction:column;align-items:center;gap:8px}
+.dhint{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:14px;padding:10px 14px;max-width:560px;font-size:17px;font-weight:600}
+.dzoom{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px}.dzoom .btn{width:50px;padding:0}
+.dbot{display:flex;flex-direction:column;align-items:center;gap:8px}
+.dlevel{display:flex;align-items:center;gap:6px;background:var(--card);border-radius:12px;padding:6px 12px;font-size:15px;color:var(--sub)}
+.drow{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:100%;max-width:760px}.drow .seg{flex:1 1 260px}.drow .btn{flex:1 1 auto;padding:10px 12px}
+#app:has(.drawing)~#toast,body:has(.drawing) #toast{bottom:190px}
+.pendemo{width:84px;height:60px;flex:none}.pendemo path[pathLength]{stroke-dasharray:100;stroke-dashoffset:100}
+.pendemo .p1{animation:pen1 4s infinite}.pendemo .p2{animation:pen2 4s infinite}
+@keyframes pen1{0%{stroke-dashoffset:100}40%,55%{stroke-dashoffset:0;opacity:1}70%,100%{stroke-dashoffset:0;opacity:0}}
+@keyframes pen2{0%,45%{stroke-dashoffset:0;opacity:0}60%,92%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:0}}
+@media (prefers-reduced-motion:reduce){.pendemo path{animation:none!important}.pendemo .p2{stroke-dashoffset:0}}
+#ts-tools{display:flex;flex-direction:column;gap:10px}
+@media (max-width:600px){.dhint{font-size:15px}.dlevel{font-size:13px}.drow .seg{flex:1 1 100%}.drow .btn{flex:1 1 0;font-size:15px;padding:8px 6px;white-space:nowrap;gap:5px}}
