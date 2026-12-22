@@ -13,10 +13,10 @@ function roadsFor(key, geom, fresh, say) {
   if (!fresh && mem.has(key)) return Promise.resolve(mem.get(key));
   const job = chain.then(async () => {
     if (!fresh && mem.has(key)) return mem.get(key);
-    const c = !fresh && await get('roads3:' + key);
+    const c = !fresh && await get('roads4:' + key);
     if (c && Date.now() - c.at < KEEP) { mem.set(key, c.r); return c.r; }
     const r = await Geo.roads(geom, say);
-    mem.set(key, r); put('roads3:' + key, { at: Date.now(), r });
+    mem.set(key, r); put('roads4:' + key, { at: Date.now(), r });
     return r;
   });
   chain = job.catch(() => {});
@@ -35,9 +35,9 @@ onmessage = async ({ data: { id, fn, args } }) => {
     } else if (fn === 'prepare') {
       const [list, boundary, fresh, wards] = args; // list: [{key, name, geom}] for the streets; wards: [{key, geom}] to group by
       areas = list;
-      const pkey = 'prep4:' + await hash(JSON.stringify(boundary));
+      const pkey = 'prep5:' + await hash(JSON.stringify(boundary));
       const cached = !fresh && await get(pkey);
-      if (cached && cached.prep && cached.prep.v === 2 && Date.now() - cached.at < KEEP) prep = cached.prep;
+      if (cached && cached.prep && cached.prep.v === 5 && Date.now() - cached.at < KEEP) prep = cached.prep;
       else {
         const all = [];
         for (let i = 0; i < list.length; i++) {
@@ -47,11 +47,11 @@ onmessage = async ({ data: { id, fn, args } }) => {
         prep = await Geo.prepare(boundary, say, Geo.mergeRoads(all));
         put(pkey, { at: Date.now(), prep });
       }
-      // suggest a size per area from its street density (km of street per km²)
+      // suggest a size per area from how many minutes of asking there are per km²: far-apart hamlets get longer outings
       const suggest = {};
-      for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 14 ? 'small' : d > 7 ? 'medium' : 'large'; }
+      for (const a of (wards || list)) { const d = Geo.density(prep, a.geom); suggest[a.key] = d > 45 ? 'medium' : 'large'; }
       groups = wards || null;
-      result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, km: prep.km, suggest };
+      result = { cachedAt: prep === (cached && cached.prep) ? cached.at : null, min: prep.min, suggest };
     } else if (fn === 'stroke' || fn === 'toRoads' || fn === 'sides' || fn === 'warm') {
       result = await Geo[fn](...args);
     } else if (fn === 'faces') {

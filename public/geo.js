@@ -140,7 +140,7 @@
     const b = T.bbox(T.feature(geom)), url = await tileTemplate();
     const x0 = Math.floor(lon2x(b[0])), x1 = Math.floor(lon2x(b[2])), y0 = Math.floor(lat2y(b[3])), y1 = Math.floor(lat2y(b[1]));
     const jobs = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
-    const nodes = new Map(), ways = [];
+    const nodes = new Map(), ways = [], places = [];
     let done = 0;
     const one = async ([x, y]) => {
       const tu = url.replace('{z}', TZ).replace('{x}', x).replace('{y}', y);
@@ -170,6 +170,11 @@
           ways.push({ type: 'way', id: (x * 16384 + y) * 1048576 + (seq++), nodes: ids, tags: best ? { ...tags, name: best[0] } : tags });
         }
       }
+      const lines = (layer, pick) => { const L = vt.layers[layer]; if (L) for (let i = 0; i < L.length; i++) { const f = L.feature(i), tags = f.type === 2 && pick(f.properties); if (!tags) continue; for (const ln of f.loadGeometry()) for (const l of clipLine(ln.map(p => [p.x, p.y]))) { const ids = []; for (const p of l) { const k = id(x * TE + p[0], y * TE + p[1]); if (ids[ids.length - 1] !== k) ids.push(k); } if (ids.length > 1) ways.push({ type: 'way', id: (x * 16384 + y) * 1048576 + (seq++), nodes: ids, tags }); } } };
+      lines('waterway', p => p.class === 'river' && p.brunnel !== 'tunnel' ? { barrier: 'river' } : null);
+      lines('transportation', p => p.class === 'rail' && !p.brunnel && !p.service ? { barrier: 'rail' } : null);
+      const pl = vt.layers.place, rk = { village: 1, hamlet: 1, neighbourhood: 2, quarter: 3 };
+      if (pl) for (let i = 0; i < pl.length; i++) { const f = pl.feature(i), p = f.properties, q = f.loadGeometry()[0][0]; if (!rk[p.class] || !p.name || q.x < 0 || q.y < 0 || q.x > TE || q.y > TE) continue; places.push([+X2lon(x * TE + q.x).toFixed(6), +Y2lat(y * TE + q.y).toFixed(6), p.name, rk[p.class]]); }
       done++; say('Đang tải đường · {a}/{b}', 0.05 + 0.35 * done / jobs.length, { a: done, b: jobs.length });
     };
     let next = 0; const workers = [];
@@ -178,8 +183,8 @@
     const usedN = new Set(); for (const w of ways) for (const n of w.nodes) usedN.add(n);
     const els = [...[...nodes.values()].filter(n => usedN.has(n.id)), ...ways];
     const majorRe = new RegExp('^(' + MAJOR + ')$');
-    const majorWays = ways.filter(w => majorRe.test(w.tags.highway)); const mn = new Set(); for (const w of majorWays) for (const n of w.nodes) mn.add(n);
-    return { major: { elements: [...[...nodes.values()].filter(n => mn.has(n.id)), ...majorWays] }, minor: { elements: els }, v: 3 };
+    const majorWays = ways.filter(w => majorRe.test(w.tags.highway) || w.tags.barrier); const mn = new Set(); for (const w of majorWays) for (const n of w.nodes) mn.add(n);
+    return { major: { elements: [...[...nodes.values()].filter(n => mn.has(n.id)), ...majorWays] }, minor: { elements: els }, places, v: 4 };
   }
 
   // ---- planar faces from OSM ways ----
@@ -196,7 +201,7 @@
         if (t.bridge && t.bridge !== 'no') continue;
         if (t.tunnel && t.tunnel !== 'no') continue;
         if (/_link$/.test(t.highway || '')) continue;
-        if (!opt.any && !roadFactor(t)) continue;
+        if (!opt.any && !t.barrier && !roadFactor(t)) continue;
         ways.push(e);
       }
     }
@@ -372,33 +377,6 @@
   const ck = p => p[0].toFixed(7) + ',' + p[1].toFixed(7);
   const ek = (p, q) => { const a = ck(p), b = ck(q); return a < b ? a + '|' + b : b + '|' + a; };
 
-  // index of street segments: midpoints in a grid (for streets inside a piece) and exact edges (for streets along its edge)
-  function roadIndex(data) {
-    const nodes = new Map(); for (const e of data.elements) if (e.type === 'node') nodes.set(e.id, [e.lon, e.lat]);
-    const G = 0.005, grid = new Map(), edges = new Map();
-    for (const e of data.elements) if (e.type === 'way') {
-      const f = roadFactor(e.tags || {}); if (!f) continue;
-      for (let i = 1; i < e.nodes.length; i++) {
-        const p = nodes.get(e.nodes[i - 1]), q = nodes.get(e.nodes[i]); if (!p || !q) continue;
-        const d = T.distance(p, q) * f;
-        edges.set(ek(p, q), d);
-        const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, d];
-        const k = Math.floor(m[0] / G) + ':' + Math.floor(m[1] / G);
-        (grid.get(k) || grid.set(k, []).get(k)).push(m);
-      }
-    }
-    const inside = poly => { // weighted midpoints strictly inside
-      const b = T.bbox(poly), out = [];
-      for (let x = Math.floor(b[0] / G); x <= Math.floor(b[2] / G); x++) for (let y = Math.floor(b[1] / G); y <= Math.floor(b[3] / G); y++)
-        for (const m of grid.get(x + ':' + y) || []) if (m[0] >= b[0] && m[0] <= b[2] && m[1] >= b[1] && m[1] <= b[3] && T.booleanPointInPolygon([m[0], m[1]], poly, { ignoreBoundary: true })) out.push(m);
-      return out;
-    };
-    const along = poly => { let L = 0; for (const ring of poly.geometry.coordinates) for (let j = 1; j < ring.length; j++) L += edges.get(ek(ring[j - 1], ring[j])) || 0; return L; };
-    // workload = streets inside + half of the streets along the edge (the other half belongs to the neighbour)
-    const work = poly => inside(poly).reduce((a, m) => a + m[2], 0) + along(poly) / 2;
-    return { inside, work };
-  }
-
   // ---- local flat coordinates (metres) around a point ----
   function flat(c) {
     const kx = 111320 * Math.cos(c[1] * Math.PI / 180), ky = 110540;
@@ -429,59 +407,130 @@
     return parts.length > 1 ? parts : null;
   }
 
-  // ---- step 1 (slow, done once): download roads, find blocks, then small even pieces ("atoms") ----
-  const ATOM_KM = 1.2, ATOM_LEN = 1300, SLIVER_W = 25, SLIVER_LEN = 160;
-  function mergeRoads(list) {
-    const pick = k => { const seen = new Set(), els = []; for (const r of list) for (const e of r[k].elements) { const id = e.type + e.id; if (!seen.has(id)) { seen.add(id); els.push(e); } } return { elements: els }; };
-    return { major: pick('major'), minor: pick('minor') };
+  // union that survives the odd awkward piece: all at once, else one by one, leaving out a piece that will not join
+  function safeUnion(list) {
+    const L = list.filter(Boolean).map(g => T.truncate(g.type ? (g.type === 'Feature' ? g : T.feature(g)) : g, { precision: 7 }));
+    if (!L.length) return null; if (L.length === 1) return L[0];
+    try { return T.union(T.featureCollection(L)); } catch (e) {}
+    let acc = L[0];
+    for (const g of L.slice(1)) { try { acc = T.union(T.featureCollection([acc, g])) || acc; } catch (e) {} }
+    return acc;
+  }
+  // ---- where people live and where to ask ----
+  // Looking for Deaf people means asking one or two homes per neighbourhood and riding on, not calling at every door.
+  // So the work of an area is counted in "ask points": one for each cluster of lanes about 350 m across.
+  const ASK_R = 180, ASK_MIN = 5, RIDE = 250 /* m a minute by motorbike in lanes */, STEP = 50;
+  function askPoints(minor, area) {
+    const nodes = new Map(); for (const e of minor.elements) if (e.type === 'node') nodes.set(e.id, [e.lon, e.lat]);
+    const P = flat(T.centroid(area).geometry.coordinates), S = []; // samples along lanes: x, y, weight, side offset
+    const b = T.bbox(area);
+    for (const e of minor.elements) if (e.type === 'way') {
+      const h = (e.tags || {}).highway || '', f = /^(residential|unclassified|living_street|pedestrian)$/.test(h) ? 1 : h === 'service' && roadFactor(e.tags) ? 0.7 : /^(path|footway)$/.test(h) && roadFactor(e.tags) ? 0.4 : 0;
+      if (!f) continue;
+      let left = STEP / 2;
+      for (let i = 1; i < e.nodes.length; i++) {
+        const p = nodes.get(e.nodes[i - 1]), q = nodes.get(e.nodes[i]); if (!p || !q) continue;
+        const a = P.to(p), c = P.to(q), L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (!L) continue;
+        let s = left; for (; s < L; s += STEP) { const x = a[0] + (c[0] - a[0]) * s / L, y = a[1] + (c[1] - a[1]) * s / L; S.push({ x, y, f, nx: -(c[1] - a[1]) / L, ny: (c[0] - a[0]) / L }); }
+        left = s - L;
+      }
+    }
+    const grid = new Map(), C = ASK_R, key = (x, y) => Math.floor(x / C) + ':' + Math.floor(y / C);
+    S.forEach((s, i) => { const k = key(s.x, s.y); (grid.get(k) || grid.set(k, []).get(k)).push(i); });
+    const near = (s, r) => { const out = [], cx = Math.floor(s.x / C), cy = Math.floor(s.y / C); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const k of grid.get((cx + i) + ':' + (cy + j)) || []) if (Math.hypot(S[k].x - s.x, S[k].y - s.y) <= r) out.push(k); return out; };
+    // lived in: at least 400 m of lanes within 150 m (a lone road through fields has 300 m)
+    for (const s of S) { s.n = near(s, ASK_R); s.live = s.n.reduce((a, k) => a + (Math.hypot(S[k].x - s.x, S[k].y - s.y) <= 150 ? S[k].f : 0), 0) * STEP >= 400; }
+    const bb = { inside: s => { const p = P.from([s.x, s.y]); return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && T.booleanPointInPolygon(p, area); } };
+    const L = S.map((s, i) => i).filter(i => S[i].live && bb.inside(S[i])), ok = new Set(L), un = new Set(L);
+    // pick the fewest points that reach every neighbourhood: always the one that reaches most lanes not reached yet
+    const gain = i => { let g = 0; for (const k of S[i].n) if (un.has(k)) g += S[k].f; return g; };
+    const buckets = L.map(i => [gain(i), i]).sort((a, c) => a[0] - c[0]), stops = [];
+    while (buckets.length) {
+      const [g0, i] = buckets.pop(), g = gain(i); if (g < 3) { if (g0 < 3) break; continue; }
+      if (g < g0) { let lo = 0, hi = buckets.length; while (lo < hi) { const m = (lo + hi) >> 1; if (buckets[m][0] < g) lo = m + 1; else hi = m; } if (lo < buckets.length) { buckets.splice(lo, 0, [g, i]); continue; } }
+      const mine = S[i].n.filter(k => un.has(k)); mine.forEach(k => un.delete(k));
+      const by = stops.find(o => Math.hypot(S[o.i].x - S[i].x, S[o.i].y - S[i].y) < 150); // too close to another point: that one covers it
+      if (by) by.mine.push(...mine); else stops.push({ i, mine });
+    }
+    stops.forEach(s => { let d = 900; for (const o of stops) if (o !== s) { const r = Math.hypot(S[o.i].x - S[s.i].x, S[o.i].y - S[s.i].y); if (r < d) d = r; } s.min = ASK_MIN + d * 1.5 / RIDE; });
+    const load = []; // [lng, lat, minutes] spread over the lanes each point stands for, half to each side of the lane
+    for (const s of stops) { const t = s.mine.reduce((a, k) => a + S[k].f, 0); for (const k of s.mine) for (const sd of [7, -7]) { const q = P.from([S[k].x + S[k].nx * sd, S[k].y + S[k].ny * sd]); load.push([q[0], q[1], s.min * S[k].f / t / 2]); } }
+    return { stops: stops.map(s => P.from([S[s.i].x, S[s.i].y]).map(v => +v.toFixed(6))), load };
+  }
+  // minutes for one round: asking at every point and riding between them (nearest next, lanes are about 1.4 times the straight line)
+  function roundTime(stops) {
+    if (!stops.length) return 0; const left = stops.slice(1); let p = stops[0], d = 0;
+    while (left.length) { let bi = 0, bd = Infinity; left.forEach((q, i) => { const k = T.distance(p, q); if (k < bd) { bd = k; bi = i; } }); d += bd; p = left.splice(bi, 1)[0]; }
+    return stops.length * ASK_MIN + d * 1400 / RIDE;
   }
 
+  // ---- step 1 (slow, done once): blocks between main roads, rivers and railways; big ones cut along lanes ----
+  const SLIVER_W = 25, SLIVER_LEN = 160, KEEP_WHOLE = 40, ATOM_MAX = 45, ATOM_LEN = 2600;
+  function mergeRoads(list) {
+    const pick = k => { const seen = new Set(), els = []; for (const r of list) for (const e of r[k].elements) { const id = e.type + e.id; if (!seen.has(id)) { seen.add(id); els.push(e); } } return { elements: els }; };
+    const pl = new Map(); for (const r of list) for (const p of r.places || []) pl.set(p.join(), p);
+    return { major: pick('major'), minor: pick('minor'), places: [...pl.values()] };
+  }
   async function prepare(boundary, say = () => {}, data = null) {
     const area = T.feature(boundary);
-    const { major, minor } = data || await roads(boundary, say);
-    say('Đang tìm các ô giữa đường lớn', 0.45);
+    const { major, minor, places = [] } = data || await roads(boundary, say);
+    say('Đang tìm các xóm có người ở', 0.42);
+    const ask = askPoints(minor, area);
+    const G = 0.004, lg = new Map(); for (const q of ask.load) { const k = Math.floor(q[0] / G) + ':' + Math.floor(q[1] / G); (lg.get(k) || lg.set(k, []).get(k)).push(q); }
+    const loadIn = f => { const b = T.bbox(f), out = []; for (let x = Math.floor(b[0] / G); x <= Math.floor(b[2] / G); x++) for (let y = Math.floor(b[1] / G); y <= Math.floor(b[3] / G); y++) for (const q of lg.get(x + ':' + y) || []) if (q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3] && T.booleanPointInPolygon(q, f)) out.push(q); return out; };
+    say('Đang tìm các ô giữa đường lớn', 0.48);
     const supers = clipCells(graphFaces(major, area), area);
-    const R = roadIndex(minor);
-    const mf = graphFaces(minor, area).map(o => ({ f: o, c: T.centroid(o).geometry.coordinates }));
+    let mf = null; // lane blocks: only worked out when some block between main roads is too big
     const atoms = [], cuts = [];
-    const push = (f, sup, names, depth, sliver) => {
-      if (T.area(f) < 50) return;
-      const sh = shape(f), w = sliver ? 0 : R.work(f);
-      // long thin strips (between the two sides of a divided road): chop into short bits, no workload
-      const thin = sh.width < SLIVER_W && sh.len > SLIVER_LEN;
-      const big = !sliver && !thin && (w > ATOM_KM || sh.len > ATOM_LEN);
-      if ((thin || big || (sliver && sh.len > SLIVER_LEN)) && depth < 12) {
-        let s = 0;
-        if (big && w > 0.2) { // where half of the streets are on each side
-          const pts = R.inside(f).map(m => [sh.P.to(m).reduce((a, x, i) => a + x * sh.u[i], 0), m[2]]).sort((a, b) => a[0] - b[0]);
-          let acc = 0, tot = pts.reduce((a, p) => a + p[1], 0); for (const p of pts) { acc += p[1]; if (acc >= tot / 2) { s = p[0]; break; } }
-        } else s = (sh.lo + sh.hi) / 2;
-        s = Math.max(sh.lo + 0.25 * sh.len, Math.min(sh.hi - 0.25 * sh.len, s));
+    const push = (f, sup, names, depth) => {
+      const A = T.area(f); if (A < 50) return;
+      const L = loadIn(f), w = L.reduce((a, q) => a + q[2], 0), sh = shape(f), thin = sh.width < SLIVER_W && sh.len > SLIVER_LEN;
+      const big = !thin && (w > ATOM_MAX || (sh.len > ATOM_LEN && A > 1e6));
+      if ((thin || big) && depth < 10) {
+        // cut where fewest lanes are crossed, near the middle of the work: between two hamlets rather than through one
+        let s = (sh.lo + sh.hi) / 2;
+        if (big && w > 5) {
+          const pr = L.map(q => { const p = sh.P.to(q); return [p[0] * sh.u[0] + p[1] * sh.u[1], q[2]]; }).sort((a, b) => a[0] - b[0]);
+          let acc = 0, lo = null, hi = null; for (const p of pr) { acc += p[1]; if (lo === null && acc >= w * 0.3) lo = p[0]; if (hi === null && acc >= w * 0.7) hi = p[0]; }
+          let bs = Infinity; const win = Math.max(40, (hi - lo) / 12); for (let x = lo; x <= hi; x += win / 2) { let m = 0; for (const p of pr) if (Math.abs(p[0] - x) < win) m += p[1]; if (m < bs - 1e-9) { bs = m; s = x; } }
+        }
+        s = Math.max(sh.lo + 0.15 * sh.len, Math.min(sh.hi - 0.15 * sh.len, s));
         const parts = cutAcross(f, sh, s);
         if (parts) {
-          if (!(thin || sliver)) { // remember the new straight edges, to draw them dashed
-            const tol = 0.5;
-            for (const g of parts) for (const ring of g.geometry.coordinates) for (let j = 1; j < ring.length; j++) {
-              const a = sh.P.to(ring[j - 1]), b = sh.P.to(ring[j]);
-              const pa = a[0] * sh.u[0] + a[1] * sh.u[1], pb = b[0] * sh.u[0] + b[1] * sh.u[1];
-              if (Math.abs(pa - s) < tol && Math.abs(pb - s) < tol) cuts.push(ek(ring[j - 1], ring[j]));
-            }
+          if (!thin) for (const g of parts) for (const ring of g.geometry.coordinates) for (let j = 1; j < ring.length; j++) { // remember the new straight edges, to draw them dashed
+            const a = sh.P.to(ring[j - 1]), b = sh.P.to(ring[j]);
+            if (Math.abs(a[0] * sh.u[0] + a[1] * sh.u[1] - s) < 0.5 && Math.abs(b[0] * sh.u[0] + b[1] * sh.u[1] - s) < 0.5) cuts.push(ek(ring[j - 1], ring[j]));
           }
-          for (const g of parts) push(g, sup, names, depth + 1, thin || sliver);
-          return;
+          for (const g of parts) push(g, sup, names, depth + 1); return;
         }
       }
-      atoms.push({ geom: f.geometry, w, sup, names, sliver: !!(thin || sliver), c: sh.c, A: sh.A });
+      atoms.push({ geom: f.geometry, w, sup, names, c: sh.c, A });
     };
     for (let i = 0; i < supers.length; i++) {
       say('Đang chia ô {a} trên {b}', 0.5 + 0.45 * i / supers.length, { a: i + 1, b: supers.length });
       if (i % 3 === 0) await new Promise(r => setTimeout(r));
-      const sb = supers[i], b = T.bbox(sb), names = sb.properties.names || {};
-      const inside = mf.filter(o => o.c[0] >= b[0] && o.c[0] <= b[2] && o.c[1] >= b[1] && o.c[1] <= b[3] && T.booleanPointInPolygon(o.c, sb)).map(o => o.f);
-      const cells = inside.length ? clipCells(inside, sb) : [sb];
-      for (const c of cells) push(c, i, c.properties.names && Object.keys(c.properties.names).length ? c.properties.names : names, 0, false);
+      const sb = supers[i], names = sb.properties.names || {}, w = loadIn(sb).reduce((a, q) => a + q[2], 0);
+      if (w <= KEEP_WHOLE) { push(sb, i, names, 0); continue; }
+      if (!mf) mf = graphFaces(minor, area).map(o => ({ f: o, c: T.centroid(o).geometry.coordinates }));
+      const b = T.bbox(sb), inside = mf.filter(o => o.c[0] >= b[0] && o.c[0] <= b[2] && o.c[1] >= b[1] && o.c[1] <= b[3] && T.booleanPointInPolygon(o.c, sb)).map(o => o.f);
+      for (const c of inside.length ? clipCells(inside, sb) : [sb]) push(c, i, c.properties.names && Object.keys(c.properties.names).length ? c.properties.names : names, 0);
     }
-    return { atoms, cuts: [...new Set(cuts)], km: atoms.reduce((a, s) => a + s.w, 0), v: 2 };
+    // which neighbours lie across a river, and whether a bridge joins them there
+    const { nb, owners } = adjacency(atoms), link = atoms.map(() => new Map()); // link: j -> cost of a border there (metres; lanes count full, main roads little)
+    const nodes = new Map(), river = [], bridges = [], mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    for (const e of major.elements) if (e.type === 'node') nodes.set(e.id, [e.lon, e.lat]);
+    for (const e of [...major.elements]) if (e.type === 'way' && e.tags.barrier === 'river') for (let i = 1; i < e.nodes.length; i++) { const p = nodes.get(e.nodes[i - 1]), q = nodes.get(e.nodes[i]); if (p && q) river.push([p, q]); }
+    { const nn = new Map(); for (const e of minor.elements) if (e.type === 'node') nn.set(e.id, [e.lon, e.lat]); for (const e of minor.elements) if (e.type === 'way' && e.tags.bridge) for (let i = 1; i < e.nodes.length; i++) { const p = nn.get(e.nodes[i - 1]), q = nn.get(e.nodes[i]); if (p && q) bridges.push(mid(p, q)); } }
+    const F = flat(T.centroid(area).geometry.coordinates), rg = new Map(), RC = 200;
+    for (const [p, q] of river) { const a = F.to(p), b = F.to(q); for (let x = Math.floor(Math.min(a[0], b[0]) / RC); x <= Math.floor(Math.max(a[0], b[0]) / RC); x++) for (let y = Math.floor(Math.min(a[1], b[1]) / RC); y <= Math.floor(Math.max(a[1], b[1]) / RC); y++) { const k = x + ':' + y; (rg.get(k) || rg.set(k, []).get(k)).push([a, b]); } }
+    const onRiver = m => { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const [a, b] of rg.get((Math.floor(m[0] / RC) + i) + ':' + (Math.floor(m[1] / RC) + j)) || []) { const vx = b[0] - a[0], vy = b[1] - a[1], t = Math.max(0, Math.min(1, ((m[0] - a[0]) * vx + (m[1] - a[1]) * vy) / (vx * vx + vy * vy || 1))); if (Math.hypot(m[0] - a[0] - t * vx, m[1] - a[1] - t * vy) < 4) return true; } return false; };
+    const BR = bridges.map(p => F.to(p)), wet = new Map();
+    for (const [k, o] of owners) if (o.length > 1 && atoms[o[0]].sup !== atoms[o[1]].sup) {
+      const [p, q] = k.split('|').map(s => s.split(',').map(Number)), m = F.to(mid(p, q)), L = T.distance(p, q) * 1000; if (!river.length || !onRiver(m)) continue;
+      const pk = Math.min(o[0], o[1]) + ':' + Math.max(o[0], o[1]), r = wet.get(pk) || { L: 0, bridge: false }; r.L += L; if (!r.bridge) r.bridge = BR.some(z => Math.hypot(z[0] - m[0], z[1] - m[1]) < Math.max(80, L / 2 + 40)); wet.set(pk, r);
+    }
+    atoms.forEach((a, i) => { for (const [j, L] of nb[i]) { const r = wet.get(Math.min(i, j) + ':' + Math.max(i, j)), dry = !r || r.L < 0.7 * L || r.bridge; link[i].set(j, { L, cost: L * (r && r.L >= 0.7 * L ? 0.1 : atoms[j].sup !== a.sup ? 0.3 : 1), dry }); } });
+    return { atoms, link: link.map(m => [...m]), cuts: [...new Set(cuts)], stops: ask.stops, places, min: atoms.reduce((a, s) => a + s.w, 0), v: 5 };
   }
 
   // tiny gaps inside a territory (left where small slivers were dropped) are filled in
@@ -491,8 +540,9 @@
     if (geom.type === 'MultiPolygon') return { type: 'MultiPolygon', coordinates: geom.coordinates.map(fix) };
     return geom;
   }
-  // ---- step 2 (fast, repeatable): group atoms into territories of about `target` km ----
-  const SIZES = { small: 6, medium: 12, large: 24 };
+
+  // ---- step 2 (fast, repeatable): group the blocks into territories worth one outing ----
+  const SIZES = { small: 90, medium: 150, large: 240 }; // minutes
   function adjacency(atoms) {
     const owners = new Map();
     atoms.forEach((a, i) => { for (const ring of a.geom.coordinates) for (let j = 1; j < ring.length; j++) { const k = ek(ring[j - 1], ring[j]); const o = owners.get(k); if (o) o.push(i); else owners.set(k, [i]); } });
@@ -503,174 +553,101 @@
     }
     return { nb, owners };
   }
-  function divide(prep, size = 'medium') {
-    if (!prep.atoms) throw new Error('old');
-    const atoms = prep.atoms, n = atoms.length;
-    const tg = atoms.map(a => SIZES[typeof size === 'function' ? size(a.c) : size] || SIZES.medium);
-    const { nb, owners } = prep._adj || (prep._adj = adjacency(atoms));
-    const per = atoms.map((a, i) => { let s = 0; for (const v of nb[i].values()) s += v; return s || 1; });
-    const P0 = flat(atoms[0].c), xy = atoms.map(a => P0.to(a.c));
-    const g = new Int32Array(n).fill(-1), groups = [];
-    // a group: atoms, workload, area, area-weighted centre
-    const mk = t => ({ set: new Set(), w: 0, A: 0, sx: 0, sy: 0, t });
-    const addTo = (G, i) => { G.set.add(i); G.w += atoms[i].w; G.A += atoms[i].A; G.sx += xy[i][0] * atoms[i].A; G.sy += xy[i][1] * atoms[i].A; };
-    const remFrom = (G, i) => { G.set.delete(i); G.w -= atoms[i].w; G.A -= atoms[i].A; G.sx -= xy[i][0] * atoms[i].A; G.sy -= xy[i][1] * atoms[i].A; };
-    const ctr = G => [G.sx / (G.A || 1), G.sy / (G.A || 1)];
-    const free = i => { let k = 0; for (const j of nb[i].keys()) if (g[j] < 0) k++; return k; };
-    // 1. grow groups, starting each one from the edge of what is left (so no islands are left behind)
-    let left = n;
-    const order = [...Array(n).keys()].sort((a, b) => xy[b][1] - xy[a][1] || xy[a][0] - xy[b][0]);
-    while (left > 0) {
-      let s = -1, best = Infinity;
-      for (const i of order) if (g[i] < 0) { const f = free(i) / Math.max(1, nb[i].size); if (f < best - 1e-9) { best = f; s = i; if (f === 0) break; } }
-      const G = mk(tg[s]); G.sup = atoms[s].sup; G.id = groups.length; groups.push(G); g[s] = G.id; addTo(G, s); left--;
-      const front = new Set(nb[s].keys());
-      while (G.w < G.t * 0.92) {
-        const C = ctr(G), Rg = Math.sqrt(G.A / Math.PI) + 30;
-        let pick = -1, pc = Infinity;
-        for (const j of front) {
-          if (g[j] >= 0) { front.delete(j); continue; }
-          if (G.w + atoms[j].w > G.t * 1.2 && G.w > G.t * 0.6) continue;
-          let sh = 0; for (const [k, L] of nb[j]) if (g[k] === G.id) sh += L;
-          const d = Math.hypot(xy[j][0] - C[0], xy[j][1] - C[1]) / Rg;
-          const cost = d - 0.8 * sh / per[j] + (atoms[j].sup !== atoms[s].sup ? 0.8 : 0);
-          if (cost < pc) { pc = cost; pick = j; }
+  // split a connected set of blocks into k parts: equal work, short borders, borders on main roads rather than through lanes
+  function partition(all, idx, k, link, xy) {
+    const lab = new Map(idx.map(i => [i, 0])), W = i => all[i].w;
+    const comps = (set, wet) => { const left = new Set(set), out = []; while (left.size) { const s = left.values().next().value, st = [s], c = [s]; left.delete(s); while (st.length) { const a = st.pop(); for (const [j, e] of link[a]) if (left.has(j) && (e.dry || wet)) { left.delete(j); st.push(j); c.push(j); } } out.push(c); } return out; };
+    const sum = l => l.reduce((a, i) => a + W(i), 0);
+    const At = idx.reduce((a, i) => a + all[i].A, 0), per = 4 * Math.sqrt(At / k), Wt = sum(idx) / k || 1;
+    const refine = (groups, goal, rounds) => { // move blocks at the edge while that makes the whole better
+      const w = new Map(), cnt = new Map(); for (const i of idx) if (groups.has(lab.get(i))) { const g = lab.get(i); w.set(g, (w.get(g) || 0) + W(i)); cnt.set(g, (cnt.get(g) || 0) + 1); }
+      const own = i => groups.has(lab.get(i)), cost = (g, v) => 2.2 * ((v - goal(g)) / Wt) ** 2;
+      for (let r = 0; r < rounds; r++) {
+        let moved = 0;
+        for (const i of idx) {
+          if (!own(i)) continue; const a = lab.get(i); if (cnt.get(a) < 2) continue;
+          const to = new Map(); let stay = 0; for (const [j, e] of link[i]) { if (!lab.has(j)) continue; const g = lab.get(j); if (g === a) stay += e.cost; else if (groups.has(g)) { const t = to.get(g) || { c: 0, dry: false }; t.c += e.cost; t.dry ||= e.dry; to.set(g, t); } }
+          let best = null, bd = -0.002; for (const [g, t] of to) { if (!t.dry) continue; const d = cost(a, w.get(a) - W(i)) + cost(g, w.get(g) + W(i)) - cost(a, w.get(a)) - cost(g, w.get(g)) + (stay - t.c) / per * 1.1; if (d < bd) { bd = d; best = g; } }
+          if (best === null) continue;
+          // the group left behind must stay in one piece
+          const near = [...link[i]].filter(([j, e]) => lab.get(j) === a && e.dry).map(x => x[0]);
+          if (near.length > 1) { const seen = new Set([near[0]]), st = [near[0]], want = new Set(near); want.delete(near[0]); while (st.length && want.size) { const x = st.pop(); for (const [j, e] of link[x]) if (e.dry && j !== i && !seen.has(j) && lab.get(j) === a) { seen.add(j); want.delete(j); st.push(j); } } if (want.size) continue; } else if (!near.length && cnt.get(a) > 1 && W(i) > 0) { /* already apart: may go */ }
+          lab.set(i, best); w.set(a, w.get(a) - W(i)); w.set(best, w.get(best) + W(i)); cnt.set(a, cnt.get(a) - 1); cnt.set(best, cnt.get(best) + 1); moved++;
         }
-        if (pick < 0) break;
-        g[pick] = G.id; addTo(G, pick); left--; front.delete(pick);
-        for (const k of nb[pick].keys()) if (g[k] < 0) front.add(k);
+        if (!moved) break;
       }
-    }
-    // neighbouring groups of a group
-    const gnb = G => { const m = new Map(); for (const i of G.set) for (const [j, L] of nb[i]) if (g[j] !== G.id && g[j] >= 0) m.set(g[j], (m.get(g[j]) || 0) + L); return m; };
-    const absorb = (S, B) => { for (const i of S.set) { g[i] = B.id; addTo(B, i); } S.set = new Set(); S.dead = true; };
-    // 2. groups that came out too small join a neighbour
-    for (let pass = 0; pass < 6; pass++) {
-      let ch = false;
-      for (const S of groups.filter(x => !x.dead).sort((a, b) => a.w / a.t - b.w / b.t)) {
-        if (S.dead || S.w >= S.t * 0.6) continue;
-        const m = gnb(S); let B = null, bc = Infinity;
-        for (const [id, L] of m) { const O = groups[id]; const over = Math.max(0, (O.w + S.w) / O.t - 1.3); const c = over * 10 + O.w / O.t - L / 2000; if (c < bc) { bc = c; B = O; } }
-        if (B && (B.w + S.w <= B.t * 1.45 || S.w < S.t * 0.3)) { absorb(S, B); ch = true; }
+      return w;
+    };
+    let next = 1;
+    const halve = (set, g, k) => {
+      if (k < 2 || set.length < 2) return; const k1 = k >> 1, w = sum(set), goal = w * k1 / k, g2 = next++;
+      let best = null, bs = Infinity;
+      for (let a = 0; a < 12; a++) {
+        const u = [Math.cos(a * Math.PI / 12), Math.sin(a * Math.PI / 12)], ord = set.slice().sort((p, q) => xy[p][0] * u[0] + xy[p][1] * u[1] - xy[q][0] * u[0] - xy[q][1] * u[1]);
+        for (const dir of k1 * 2 === k ? [0] : [0, 1]) {
+          if (dir) ord.reverse(); let acc = 0; const inA = new Set(); for (const i of ord) { if (acc + W(i) / 2 > goal && inA.size) break; inA.add(i); acc += W(i); } if (inA.size === set.length) inA.delete(ord[ord.length - 1]);
+          for (const i of set) lab.set(i, inA.has(i) ? g : g2);
+          for (const [x, y] of [[g, g2], [g2, g]]) { const cs = comps(set.filter(i => lab.get(i) === x)).sort((p, q) => sum(q) - sum(p) || q.length - p.length); for (const c of cs.slice(1)) if (sum(c) < Wt * 0.5) for (const i of c) lab.set(i, y); }
+          const ws = refine(new Set([g, g2]), h => h === g ? goal : w - goal, 12);
+          let cut = 0; for (const i of set) if (lab.get(i) === g) for (const [j, e] of link[i]) if (lab.get(j) === g2) cut += e.cost;
+          const parts = comps(set.filter(i => lab.get(i) === g)).length + comps(set.filter(i => lab.get(i) === g2)).length - 2;
+          const sc = 2.2 * 2 * (((ws.get(g) || 0) - goal) / Wt / Math.max(1, k1)) ** 2 + cut / per * 1.1 + parts * 0.6; if (sc < bs) { bs = sc; best = new Map(set.map(i => [i, lab.get(i)])); }
+        }
+      }
+      for (const [i, l] of best) lab.set(i, l);
+      halve(set.filter(i => lab.get(i) === g), g, k1); halve(set.filter(i => lab.get(i) === g2), g2, k - k1);
+    };
+    halve(idx, 0, k);
+    refine(new Set(lab.values()), () => Wt, 30);
+    return lab;
+  }
+  function divideWards(prep, wards, sizes) { // wards: [{key, geom}]; sizes: {key: size}
+    const atoms = prep.atoms, link = prep.link, feats = wards.map(w => { const f = T.feature(w.geom); f.bbox = T.bbox(f); return f; });
+    const cen = feats.map(f => T.centroid(f).geometry.coordinates), P0 = flat(atoms[0].c), xy = atoms.map(a => P0.to(a.c)), sizeOf = k => SIZES[sizes[wards[k].key]] || SIZES.medium;
+    const wardOf = atoms.map(a => {
+      const i = feats.findIndex(f => a.c[0] >= f.bbox[0] && a.c[0] <= f.bbox[2] && a.c[1] >= f.bbox[1] && a.c[1] <= f.bbox[3] && T.booleanPointInPolygon(a.c, f)); if (i >= 0) return i;
+      let best = 0, bd = Infinity; cen.forEach((c, k) => { const d = T.distance(a.c, c); if (d < bd) { bd = d; best = k; } }); return best;
+    });
+    // pieces of a ward cut off from the rest of it, or a ward with too little work for one outing, go with the neighbour they touch most
+    for (let pass = 0; pass < 4; pass++) {
+      let ch = false; const seen = new Set();
+      const cs = []; for (let i = 0; i < atoms.length; i++) if (!seen.has(i)) { const c = [i], st = [i]; seen.add(i); while (st.length) { const a = st.pop(); for (const [j, e] of link[a]) if (!seen.has(j) && e.dry && wardOf[j] === wardOf[i]) { seen.add(j); st.push(j); c.push(j); } } cs.push([c.reduce((a, x) => a + atoms[x].w, 0), c]); }
+      for (const [w, c] of cs.sort((a, b) => a[0] - b[0])) {
+        const k = wardOf[c[0]]; if (w >= sizeOf(k) * 0.5) continue; const set = new Set(c), sh = new Map();
+        for (const i of c) for (const [j, e] of link[i]) if (!set.has(j)) { const v = sh.get(wardOf[j]) || 0; sh.set(wardOf[j], v + e.L * (e.dry ? 1 : 0.05)); }
+        const to = [...sh].sort((x, y) => y[1] - x[1])[0]; if (!to || to[0] === k) continue; for (const i of c) wardOf[i] = to[0]; ch = true;
       }
       if (!ch) break;
     }
-    // 3. even out: move atoms on the edge to the neighbour when it makes both closer to the target and keeps shapes compact
-    const live = () => groups.filter(x => !x.dead);
-    const connectedWithout = (G, i) => {
-      const rest = [...G.set].filter(x => x !== i); if (!rest.length) return false;
-      const seen = new Set([rest[0]]), st = [rest[0]];
-      while (st.length) { const a = st.pop(); for (const b of nb[a].keys()) if (b !== i && g[b] === G.id && !seen.has(b)) { seen.add(b); st.push(b); } }
-      return seen.size === rest.length;
-    };
-    const bal = (w, t) => ((w - t) / t) ** 2;
-    const KC = 0.04, KS = 0.08, KM = 0.03; // weights: compact shape, smooth edges, stay on one side of main roads
-    const refine = () => { for (let pass = 0; pass < 40; pass++) {
-      let moved = 0;
-      for (let i = 0; i < n; i++) {
-        const A = groups[g[i]]; if (A.set.size < 2) continue;
-        const cand = new Map(); for (const [j, L] of nb[i]) if (g[j] !== g[i]) cand.set(g[j], (cand.get(g[j]) || 0) + L);
-        if (!cand.size) continue;
-        let shA = 0; for (const [j, L] of nb[i]) if (g[j] === A.id) shA += L;
-        const wi = atoms[i].w, CA = ctr(A), RA = Math.sqrt(A.A / Math.PI) + 30;
-        const dA = Math.hypot(xy[i][0] - CA[0], xy[i][1] - CA[1]) / RA;
-        let best = null, bd = -0.004;
-        for (const [bid, shB] of cand) {
-          const B = groups[bid], CB = ctr(B), RB = Math.sqrt(B.A / Math.PI) + 30;
-          const dB = Math.hypot(xy[i][0] - CB[0], xy[i][1] - CB[1]) / RB;
-          const delta = bal(A.w - wi, A.t) + bal(B.w + wi, B.t) - bal(A.w, A.t) - bal(B.w, B.t)
-            + KC * (dB - dA) + KS * (shA - shB) / per[i]
-            + KM * ((atoms[i].sup !== B.sup) - (atoms[i].sup !== A.sup)); // stay on the same side of main roads
-          if (delta < bd) { bd = delta; best = B; }
-        }
-        if (best && connectedWithout(A, i)) { remFrom(A, i); g[i] = best.id; addTo(best, i); moved++; }
-      }
-      if (!moved) break;
-    } };
-    // a group far over the target is cut in two: grow a new group from its far end until it holds half
-    const splitBig = () => {
-      let did = false;
-      for (const G of live()) {
-        if (G.w <= G.t * 1.3 || G.set.size < 2) continue;
-        const k = Math.round(G.w / G.t); if (k < 2) continue;
-        const C = ctr(G); let far = -1, fd = -1;
-        for (const i of G.set) { const d = Math.hypot(xy[i][0] - C[0], xy[i][1] - C[1]); if (d > fd) { fd = d; far = i; } }
-        const N = mk(G.t); N.sup = atoms[far].sup; N.id = groups.length; groups.push(N);
-        const goal = G.w / k, seed = xy[far];
-        const take = i => { remFrom(G, i); g[i] = N.id; addTo(N, i); };
-        take(far);
-        const front = new Set([...nb[far].keys()].filter(j => g[j] === G.id));
-        while (N.w < goal && front.size) {
-          let pick = -1, pd = Infinity;
-          for (const j of front) { if (g[j] !== G.id) { front.delete(j); continue; } const d = Math.hypot(xy[j][0] - seed[0], xy[j][1] - seed[1]); if (d < pd) { pd = d; pick = j; } }
-          if (pick < 0 || !connectedWithout(G, pick)) { front.delete(pick); continue; }
-          take(pick); front.delete(pick); for (const j of nb[pick].keys()) if (g[j] === G.id) front.add(j);
-        }
-        did = true;
-      }
-      return did;
-    };
-    refine();
-    for (let r = 0; r < 3 && splitBig(); r++) refine();
-    // 4. build the shapes
-    const out = [];
-    for (const G of live()) {
-      const ids = [...G.set]; if (!ids.length) continue;
-      const fs = ids.map(i => T.feature(atoms[i].geom));
-      let u = fs[0];
-      try { if (fs.length > 1) u = T.union(T.featureCollection(fs)); } catch (e) { u = T.combine(T.featureCollection(fs)).features[0]; }
-      const names = {}; for (const i of ids) for (const [k, v] of Object.entries(atoms[i].names || {})) names[k] = (names[k] || 0) + v;
-      out.push({ geom: fillHoles(u.geometry), names, w: G.w, target: G.t });
-    }
-    // straight cut edges that ended up between two territories: drawn dashed
-    const cuts = [];
-    for (const k of prep.cuts || []) { const o = owners.get(k); if (o && o.length > 1 && g[o[0]] !== g[o[1]]) cuts.push(k.split('|').map(s => s.split(',').map(Number))); }
-    const list = number(absorbSmall(explode(out)));
-    return { list, cuts };
-  }
-  // union that survives the odd awkward piece: all at once, else one by one, leaving out a piece that will not join
-  function safeUnion(list) {
-    const L = list.filter(Boolean).map(g => T.truncate(g.type ? (g.type === 'Feature' ? g : T.feature(g)) : g, { precision: 7 }));
-    if (!L.length) return null; if (L.length === 1) return L[0];
-    try { return T.union(T.featureCollection(L)); } catch (e) {}
-    let acc = L[0];
-    for (const g of L.slice(1)) { try { acc = T.union(T.featureCollection([acc, g])) || acc; } catch (e) {} }
-    return acc;
-  }
-  // ---- divide ward by ward: territories never cross from one ward or commune into the next ----
-  function divideWards(prep, wards, sizes) { // wards: [{key, geom}]; sizes: {key: size}
-    const atoms = prep.atoms, n = atoms.length;
-    const feats = wards.map(w => { const f = T.feature(w.geom); f.bbox = T.bbox(f); return f; });
-    const cen = feats.map(f => T.centroid(f).geometry.coordinates);
-    const wardOf = atoms.map(a => {
-      const i = feats.findIndex(f => a.c[0] >= f.bbox[0] && a.c[0] <= f.bbox[2] && a.c[1] >= f.bbox[1] && a.c[1] <= f.bbox[3] && T.booleanPointInPolygon(a.c, f));
-      if (i >= 0) return i;
-      let best = 0, bd = Infinity; cen.forEach((c, k) => { const d = T.distance(a.c, c); if (d < bd) { bd = d; best = k; } }); return best;
-    });
-    // a ward with only a sliver inside the congregation's area joins the ward next to it
-    const { nb } = prep._adj || (prep._adj = adjacency(atoms));
-    for (let pass = 0; pass < 3; pass++) {
-      const w = wards.map(() => 0); atoms.forEach((a, i) => { w[wardOf[i]] += a.w; });
-      wards.forEach((wd, k) => {
-        const tg = SIZES[sizes[wd.key]] || SIZES.medium; if (!w[k] || w[k] >= tg * 0.4) return;
-        const share = new Map(); atoms.forEach((a, i) => { if (wardOf[i] !== k) return; for (const [j, L] of nb[i]) if (wardOf[j] !== k) share.set(wardOf[j], (share.get(wardOf[j]) || 0) + L); });
-        const to = [...share].sort((x, y) => y[1] - x[1])[0]; if (!to) return;
-        atoms.forEach((a, i) => { if (wardOf[i] === k) wardOf[i] = to[0]; });
-      });
-    }
-    const list = [], cuts = [];
+    const out = [], lab = new Array(atoms.length); let gid = 0;
     wards.forEach((wd, k) => {
-      const idx = []; atoms.forEach((a, i) => { if (wardOf[i] === k) idx.push(i); });
-      if (!idx.length) return;
-      const sub = { atoms: idx.map(i => atoms[i]), cuts: prep.cuts, v: prep.v };
-      const r = divide(sub, sizes[wd.key] || 'medium');
-      for (const x of r.list) list.push({ ...x, ward: wd.key });
-      cuts.push(...r.cuts);
+      const left = new Set(); wardOf.forEach((x, i) => { if (x === k) left.add(i); }); if (!left.size) return;
+      const cs = []; while (left.size) { const s = left.values().next().value, st = [s], c = [s]; left.delete(s); while (st.length) { const a = st.pop(); for (const [j, e] of link[a]) if (left.has(j) && e.dry) { left.delete(j); st.push(j); c.push(j); } } cs.push(c); }
+      const wt = c => c.reduce((a, i) => a + atoms[i].w, 0), tg = sizeOf(k); cs.sort((a, b) => wt(b) - wt(a));
+      for (let i = cs.length - 1; i > 0; i--) if (wt(cs[i]) < tg * 0.5) { const set = new Set(cs[i]), sh = cs.slice(0, i).map(c => { let L = 0; for (const x of c) for (const [j, e] of link[x]) if (set.has(j)) L += e.L; return L; }), m = sh.indexOf(Math.max(...sh)); if (sh[m] > 0) { cs[m].push(...cs[i]); cs.splice(i, 1); } }
+      for (const c of cs) {
+        const w = wt(c), n = Math.max(1, Math.round(w / tg)), l = partition(atoms, c, n, link, xy), by = new Map();
+        for (const [i, g] of l) { (by.get(g) || by.set(g, []).get(g)).push(i); lab[i] = gid + g; } gid += n + 1;
+        for (const ids of by.values()) {
+          const names = {}; for (const i of ids) for (const [q, v] of Object.entries(atoms[i].names || {})) names[q] = (names[q] || 0) + v;
+          const fs = ids.map(i => T.feature(atoms[i].geom)); let u = fs[0]; if (fs.length > 1) u = safeUnion(fs);
+          out.push({ geom: fillHoles(u.geometry), names, w: wt(ids), target: tg, ward: wd.key });
+        }
+      }
     });
-    return { list, cuts };
+    const { owners } = adjacency(atoms), cuts = [];
+    for (const k of prep.cuts || []) { const o = owners.get(k); if (o && o.length > 1 && lab[o[0]] !== lab[o[1]]) cuts.push(k.split('|').map(s => s.split(',').map(Number))); }
+    const list = number(absorbSmall(explode(out))), free = prep.stops.slice();
+    // what each territory holds: ask points, time for one round, and the hamlets people there would name
+    for (const x of list) {
+      const f = T.feature(x.geom), b = T.bbox(f), inn = p => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && T.booleanPointInPolygon(p, f);
+      x.stops = free.filter(inn); x.min = Math.round(roundTime(x.stops));
+      const pl = (prep.places || []).filter(p => inn([p[0], p[1]])).sort((p, q) => p[3] - q[3]).map(p => p[2]); if (pl.length) x.name = [...new Set(pl)].slice(0, 3).join(', ');
+    }
+    return { list, cuts, stops: prep.stops };
   }
-
-  // streets per km² inside a polygon: used to suggest a size
+  const divide = (prep, size = 'medium') => divideWards(prep, [{ key: 'all', geom: T.bboxPolygon(T.bbox(T.featureCollection(prep.atoms.map(a => T.feature(a.geom))))).geometry }], { all: size });
+  // minutes of asking per km²: used to suggest a size
   function density(prep, geom) {
     const f = T.feature(geom); let w = 0;
     for (const a of prep.atoms) if (T.booleanPointInPolygon(a.c, f)) w += a.w;
@@ -683,7 +660,7 @@
       if (t.geom.type !== 'MultiPolygon') { out.push(t); continue; }
       const parts = t.geom.coordinates.map(c => ({ type: 'Polygon', coordinates: c }));
       const total = parts.reduce((a, g) => a + T.area(T.feature(g)), 0) || 1;
-      for (const g of parts) out.push({ geom: g, names: { ...t.names }, w: t.w * T.area(T.feature(g)) / total, target: t.target });
+      for (const g of parts) out.push({ geom: g, names: { ...t.names }, w: t.w * T.area(T.feature(g)) / total, target: t.target, ward: t.ward });
     }
     return out;
   }
@@ -702,7 +679,7 @@
       it.sort((a, b) => a.w - b.w);
       for (const s of it) {
         if (s.dead || s.w >= s.target * 0.5) continue;
-        const cand = it.filter(o => o !== s && !o.dead && near(s, o)).sort((a, b) => a.w - b.w);
+        const cand = it.filter(o => o !== s && !o.dead && near(s, o)).sort((a, b) => (b.ward === s.ward) - (a.ward === s.ward) || a.w - b.w);
         for (const o of cand) {
           if (o.w + s.w > o.target * 1.8 && s.w > s.target * 0.25) continue;
           const g = unionPoly(o.geom, s.geom); if (!g) continue;
@@ -713,6 +690,8 @@
       }
       if (!changed) break;
     }
+    // bits with nobody to ask that touch no edge cleanly: a sliver is dropped, anything larger is joined to the nearest
+    for (const s of it) { if (s.dead || s.w > 5) continue; if (T.area(T.feature(s.geom)) < 15000) { s.dead = true; continue; } const o = it.filter(x => x !== s && !x.dead && near(s, x)).sort((a, b) => a.w - b.w)[0]; if (!o) continue; const g = unionPoly(o.geom, T.buffer(T.feature(s.geom), 1.5, { units: 'meters' }).geometry); if (g) { o.geom = g; s.dead = true; } }
     return it.filter(t => !t.dead);
   }
 
@@ -725,7 +704,7 @@
     return rows.map((r, i) => ({
       num: String(i + 1).padStart(w, '0'),
       name: Object.entries(r.names || {}).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]).join(' – '),
-      km: +r.w.toFixed(1),
+      ward: r.ward,
       geom: simplify(r.geom),
     }));
   }
@@ -751,5 +730,5 @@
     return u ? simplify(u.geometry) : null;
   }
 
-  root.Geo = { tileTemplate, clipLine, safeUnion, fillHoles, divideWards, joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, split, merge, graphFaces, clipCells };
+  root.Geo = { tileTemplate, clipLine, safeUnion, fillHoles, divideWards, joinFaces, searchAreas, lookup, areaAt, adminFaces, roads, mergeRoads, prepare, divide, density, SIZES, askPoints, roundTime, split, merge, graphFaces, clipCells };
 })(typeof self !== 'undefined' ? self : globalThis);

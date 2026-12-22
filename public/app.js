@@ -283,16 +283,17 @@ V.terr = id => {
   const x = terrById[id]; if (!x) return V.home();
   const ppl = live().filter(p => p.territory_id == id), mine = x.status === 'going' && x.by_user === meName();
   const canTake = D.me.write || ['co', 'subco'].includes(D.me.role);
+  const st = stopsIn(x);
   return `${bar(t('Khu vực {n}', { n: x.num }))}<div class="pad" style="display:flex;flex-direction:column;gap:12px">
   <div id="m" class="minimap" style="height:300px"></div>
-  ${x.name ? `<div class="card row" style="border-radius:16px">${ic('signpost')}<span class="tx"><b>${tt('Đường chính')}</b><div class="s">${esc(x.name)}</div></span></div>` : ''}
+  ${x.name || st.length ? `<div class="card">${x.name ? `<div class="row">${ic('signpost')}<span class="tx"><b>${tt('Xóm, đường chính')}</b><div class="s">${esc(x.name)}</div></span></div>` : ''}${st.length ? `<div class="row"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="#FF7A00" stroke="#fff" stroke-width="2"/></svg><span class="tx"><b>${tt('{n} điểm nên ghé hỏi · khoảng {h} giờ', { n: st.length, h: hrs(Math.max(30, Geo.roundTime(st)) / 60) })}</b><div class="s">${tt('Hỏi một hai nhà ở mỗi điểm, rồi đi tiếp.')}</div></span></div>` : ''}</div>` : ''}
   <div class="chips"><span class="chip" style="color:${ST[x.status][1]}">${stLine(x)}${x.status_date ? ' · ' + fmt(x.status_date) : ''}</span>${x.status === 'empty' && x.checked ? `<span class="chip">${tt('Xem lại sau {d}', { d: fmt(String(+x.checked.slice(0, 4) + 2) + x.checked.slice(4)) })}</span>` : ''}</div>
   ${canTake && (x.status === 'none' || x.status === 'done') ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}">${ic('flag')}${tt('Nhận khu vực này')}</button>` : ''}
   ${mine ? `<div class="grid2"><button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Trả lại')}</button><button class="btn grn" data-act="done" data-id="${x.id}">${ic('circle-check')}${tt('Đã tìm hết')}</button></div>` : ''}
   <div class="grp">${tt('{n} người trong khu vực này', { n: ppl.length })}</div><div class="card">${ppl.map(row).join('') || `<div class="row s">${tt('Chưa có ai.')}</div>`}</div>
   <div class="note">${tt('Nhà ở bên nào của đường ranh giới thì thuộc khu vực bên đó. Nhà trong hẻm thuộc khu vực nơi đầu hẻm.')}</div></div>`;
 };
-MOUNT.terr = id => { const x = terrById[id]; makeMap($('#m'), { bounds: T.bbox(T.feature(x.geom)), focus: x.id, onPerson: pid => go('person', pid) }); };
+MOUNT.terr = id => { const x = terrById[id], m = makeMap($('#m'), { bounds: T.bbox(T.feature(x.geom)), focus: x.id, onPerson: pid => go('person', pid) }); m.on('load', () => { addStops(m); m.getSource('stops').setData(stopsFC(stopsIn(x))); for (const l of ['ppl', 'ppl-t']) if (m.getLayer(l)) m.moveLayer(l); }); };
 
 const plist = (title, arr) => `${bar(title)}<div class="pad"><div class="card">${arr.map(row).join('') || `<div class="row s">${tt('Không có ai.')}</div>`}</div></div>`;
 V.week = () => plist(t('Tuần này tìm được'), live().filter(p => daysSince(p.created) <= 7).sort((a, b) => b.created.localeCompare(a.created)));
@@ -338,6 +339,8 @@ function wcancel() { if (W) W.terminate(); W = null; for (const k in wJobs) { wJ
 
 let TS = null;
 const SIZE_LABEL = { small: 'Nhỏ', medium: 'Vừa', large: 'Lớn' };
+const SIZE_H = { small: 1.5, medium: 2.5, large: 4 };
+const hrs = h => String(Math.round(h * 2) / 2).replace('.', LANG === 'vi' ? ',' : '.');
 const SIZES3 = ['small', 'medium', 'large'];
 const fc = (f = []) => ({ type: 'FeatureCollection', features: f });
 const tsInit = () => { TS ||= { areas: [], mode: 'search', results: null, sizes: {}, suggestSize: {}, suggest: [], hits: null, q: '', keep: D.territories.length > 0, snap: true, tool: 'draw', open: null, hist: [], sides: null, wards: [] }; };
@@ -391,17 +394,27 @@ function chosenHTML() {
   <button class="btn pri" data-act="tbuild" ${b ? '' : 'disabled style="opacity:.5"'}>${ic('wand-sparkles')}${tt('Tự chia theo đường phố')}</button>
   <div class="note">${TS.mode === 'search' && TS.areas.length ? tt('Đường phố của {a} trên {b} nơi đã tải xong. Bấm Tự chia lúc nào cũng được; app sẽ tải nốt phần còn thiếu.', { a: ready, b: TS.areas.length }) + ' ' : ''}${tt('Vùng rộng nên làm trên máy tính hoặc iPad.')}</div>`;
 }
+const sizeBtn = (act, v, extra, on) => `<button data-act="${act}" data-v="${v}" ${extra} aria-pressed="${on}" style="min-height:52px;flex-direction:column;gap:0;line-height:1.25">${tt(SIZE_LABEL[v])}<span style="font-size:13px;font-weight:500;color:var(--sub)">${tt('{h} giờ', { h: hrs(SIZE_H[v]) })}</span></button>`;
 function resultsHTML() {
-  const R = TS.results, kmTot = R.reduce((a, x) => a + (x.km || 0), 0);
-  const list = TS.wards, cnt = {}; for (const x of R) cnt[x.ward] = (cnt[x.ward] || 0) + 1;
-  return `<div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực có lượng đường phố gần bằng nhau: Nhỏ khoảng 6 km, Vừa khoảng 12 km, Lớn khoảng 24 km (ngõ nhỏ tính một nửa). Chỗ đông nhà tự có khu vực nhỏ hơn chỗ thưa nhà.')}</div>${TS.cuts && TS.cuts.length ? `<div class="note" style="margin-top:6px;display:flex;gap:8px;align-items:center"><svg width="28" height="6" aria-hidden="true" style="flex:none"><line x1="0" y1="3" x2="28" y2="3" stroke="currentColor" stroke-width="2.5" stroke-dasharray="4 4"/></svg><span>${tt('Đường nét đứt là ranh giới không theo con đường nào. App cắt thẳng ở đó để khu vực vừa cỡ.')}</span></div>` : ''}<div class="note" style="margin-top:6px">${tt('Tổng cộng khoảng {k} km đường.', { k: Math.round(kmTot) })}${TS.cachedAt ? ' ' + tt('Dùng dữ liệu đường đã tải ngày {d}.', { d: new Date(TS.cachedAt).toLocaleDateString() }) : ''}</div></div>
-  <div class="grp" style="margin-bottom:0">${tt('Cỡ khu vực cho từng nơi')}</div><div class="note" style="margin:0 4px">${tt('App đã gợi ý theo mật độ đường phố. Đổi cỡ là thấy ngay trên bản đồ.')}</div>
-  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="note">${tt('Đặt tất cả')}:</span>${SIZES3.map(s => `<button class="btn" data-act="psizeall" data-v="${s}" style="min-height:40px;font-size:15px;padding:6px 14px">${tt(SIZE_LABEL[s])}</button>`).join('')}${TS.dividing ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ''}</div>
-  <div class="card">${list.map(a => `<div class="row" data-hl="wd:${a.key}" style="flex-wrap:wrap;gap:8px"><span class="tag" style="background:#3A3A3C;color:#fff;min-width:44px;text-align:center">${esc(a.code)}</span><span class="tx"><b>${esc(a.name)}</b><div class="s">${tt('{n} khu vực', { n: cnt[a.key] || 0 })}${TS.suggestSize[a.key] ? ' · ' + tt('Gợi ý: {n}', { n: t(SIZE_LABEL[TS.suggestSize[a.key]]) }) : ''}</div></span><div class="seg" style="width:100%">${SIZES3.map(s => `<button data-act="psize" data-k="${a.key}" data-v="${s}" aria-pressed="${(TS.sizes[a.key] || 'medium') === s}" style="min-height:40px">${tt(SIZE_LABEL[s])}</button>`).join('')}</div></div>`).join('')}</div>
+  const R = TS.results, list = TS.wards, cnt = {}, mins = {}; for (const x of R) { cnt[x.ward] = (cnt[x.ward] || 0) + 1; mins[x.ward] = (mins[x.ward] || 0) + (x.min || 0); }
+  const all = R.length + (keeping() ? D.territories.length : 0), pw = TS.perWeek ||= Math.max(1, Math.ceil(all / 45)), mon = Math.max(1, Math.ceil(all / pw / 4.33)), same = SIZES3.find(v => list.every(a => (TS.sizes[a.key] || 'medium') === v));
+  return `<div class="card pad"><h2>${tt('{n} khu vực', { n: R.length })}</h2><div style="color:var(--sub);margin-top:4px">${tt('Mỗi khu vực vừa một buổi đi xe máy: ghé mỗi xóm hỏi một hai nhà, rồi chạy sang xóm kế tiếp.')}</div>
+   <div class="note" style="margin-top:8px;display:flex;gap:10px;align-items:center"><svg width="28" height="14" aria-hidden="true" style="flex:none"><circle cx="14" cy="7" r="5" fill="#FF7A00" stroke="#fff" stroke-width="2"/></svg><span>${tt('Điểm nên ghé hỏi. App đoán theo nơi có nhiều ngõ xóm.')}</span></div>${TS.cuts && TS.cuts.length ? `<div class="note" style="margin-top:6px;display:flex;gap:10px;align-items:center"><svg width="28" height="6" aria-hidden="true" style="flex:none"><line x1="0" y1="3" x2="28" y2="3" stroke="currentColor" stroke-width="2.5" stroke-dasharray="4 4"/></svg><span>${tt('Đường nét đứt là ranh giới không theo con đường nào. App cắt thẳng ở đó để khu vực vừa cỡ.')}</span></div>` : ''}</div>
+  <div class="card pad"><b>${tt('Mỗi tuần đi mấy khu vực?')}</b><div style="display:flex;align-items:center;gap:12px;margin-top:8px"><button class="btn" data-act="pweek" data-v="-1" style="width:52px;padding:0;font-size:22px" aria-label="${tt('Bớt')}" ${pw < 2 ? 'disabled' : ''}>−</button><b style="font-size:28px;min-width:40px;text-align:center">${pw}</b><button class="btn" data-act="pweek" data-v="1" style="width:52px;padding:0" aria-label="${tt('Thêm')}">${ic('plus')}</button><span style="flex:1;font-weight:600;color:${mon <= 12 ? 'var(--green)' : 'var(--orange)'}">${mon <= 12 ? tt('Xong cả vùng trong khoảng {n} tháng', { n: mon }) : tt('Mất khoảng {n} tháng, quá một năm', { n: mon })}</span></div></div>
+  <div class="grp" style="margin-bottom:0">${tt('Mỗi khu vực đi trong bao lâu')}</div>
+  ${list.length > 1 ? `<div class="note" style="margin:0 4px">${tt('Đặt tất cả')}</div><div class="seg">${SIZES3.map(v => sizeBtn('psizeall', v, '', same === v)).join('')}</div>` : ''}
+  <div class="card">${list.map(a => { const n = cnt[a.key] || 0; return `<div class="row" data-hl="wd:${a.key}" style="flex-wrap:wrap;gap:8px"><span class="tag" style="background:#3A3A3C;color:#fff;min-width:44px;text-align:center">${esc(a.code)}</span><span class="tx"><b>${esc(a.name)}</b><div class="s">${n ? tt('{n} khu vực, mỗi khu khoảng {h} giờ', { n, h: hrs(Math.max(30, mins[a.key] / n) / 60) }) : tt('Ít xóm, đã gộp vào nơi bên cạnh')}</div></span>${TS.dividing ? '<span class="spin" style="width:20px;height:20px;border-width:2px"></span>' : ''}${n ? `<div class="seg" style="width:100%">${SIZES3.map(v => sizeBtn('psize', v, `data-k="${a.key}"`, (TS.sizes[a.key] || 'medium') === v)).join('')}</div>` : ''}</div>`; }).join('')}</div>
   <button class="btn pri" data-act="tsave">${ic('check')}${keeping() ? tt('Thêm {n} khu vực', { n: R.length }) : tt('Lưu {n} khu vực', { n: R.length })}</button>
   <div class="grid2"><button class="btn" data-act="tredo">${ic('pen-line')}${tt('Sửa ranh giới')}</button><button class="btn" data-act="tbuild" data-fresh="1">${ic('rotate-ccw')}${tt('Tải lại dữ liệu đường')}</button></div>
   ${D.territories.length ? `<div class="note">${keeping() ? tt('{n} khu vực đã có giữ nguyên số và ranh giới. App chỉ chia những chỗ chưa có khu vực; số mới nối tiếp theo từng xã, phường.', { n: D.territories.length }) : tt('Lưu sẽ thay toàn bộ {n} khu vực hiện có. Người đã lưu được tự xếp lại vào khu vực mới.', { n: D.territories.length })}</div>` : ''}`;
 }
+// suggested places to ask, as dots on a map
+function addStops(m) {
+  m.addSource('stops', { type: 'geojson', data: fc() });
+  m.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2, 14, 6, 17, 10], 'circle-color': '#FF7A00', 'circle-stroke-color': '#fff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 14, 2] } });
+}
+const stopsFC = l => fc((l || []).map(p => T.point(p)));
+const stopsIn = x => { const f = T.feature(x.geom), b = T.bbox(f); return ((D.settings && D.settings.stops) || []).filter(p => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && T.booleanPointInPolygon(p, f)); };
 let bMemo = null;
 function boundaryGeom() { // everything chosen or drawn
   const g = readyAreas(); if (!g.length) return null;
@@ -425,6 +438,7 @@ function refreshSetup() {
   m.getSource('sg').setData(fc(TS.suggest.filter(s => s.geom).map(s => ({ type: 'Feature', geometry: s.geom, properties: { id: s.id, name: s.name } }))));
   drawSetupMap();
   if (m.getSource('cuts')) m.getSource('cuts').setData(TS.results ? cutsFC(TS.cuts) : fc());
+  if (m.getSource('stops')) m.getSource('stops').setData(TS.results ? stopsFC(TS.stops) : fc());
   for (const id of ['b-fill', 'b-line', 'sg-fill', 'sg-line', 'sg-name', 'ch-fill']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', TS.results ? 'none' : 'visible');
 }
 function drawSetupMap() { // territories on the setup map: saved ones grey while adding; the lit ward's stand out
@@ -463,6 +477,7 @@ MOUNT.setupTerr = () => {
     hov('sg-fill', 'sg:'); hov('ch-fill', 'ar:');
     m.on('mousemove', 'terr-fill', e => { if (!TS || !TS.results) return; const w = e.features[0].properties.ward; if (w) setHL('wd:' + w); });
     m.on('mouseleave', 'terr-fill', () => { if (TS && TS.results) setHL(null); });
+    addStops(m); if (m.getLayer('terr-num')) m.moveLayer('terr-num');
     m.addSource('pen', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'pen-raw', type: 'line', source: 'pen', filter: ['==', ['get', 'k'], 'raw'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FF7A00', 'line-width': 3, 'line-opacity': 0.55 } });
     m.addLayer({ id: 'pen-halo', type: 'line', source: 'pen', filter: ['==', ['get', 'k'], 'fit'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 9 } });
@@ -771,7 +786,7 @@ function progressSheet() {
 }
 async function redivide() {
   TS.dividing = true; refreshSetup();
-  try { const r = await wcall('divide', [TS.sizes]); TS.results = codeNums(r.list); TS.cuts = r.cuts; } catch (e) { toast(e.message); }
+  try { const r = await wcall('divide', [TS.sizes]); TS.results = codeNums(r.list); TS.cuts = r.cuts; TS.stops = r.stops; } catch (e) { toast(e.message); }
   TS.dividing = false; refreshSetup();
 }
 
@@ -961,21 +976,22 @@ const A = {
       const p = await wcall('prepare', [list, b, fresh, TS.wards.map(w => ({ key: w.key, geom: w.geom }))], say);
       TS.suggestSize = p.suggest; TS.sizes = { ...p.suggest };
       say('Đang chia khu vực', 0.97);
-      { const r = await wcall('divide', [TS.sizes], say); TS.results = codeNums(r.list); TS.cuts = r.cuts; }
+      { const r = await wcall('divide', [TS.sizes], say); TS.results = codeNums(r.list); TS.cuts = r.cuts; TS.stops = r.stops; }
       TS.cachedAt = p.cachedAt; TS.boundary = b; TS.cam = null; closeSheet(); render();
     } catch (x) { closeSheet(); if (x.message !== t('Đã dừng')) toast(t('Không chia được: {m}', { m: x.message })); }
   },
   tcancel: () => { wcancel(); closeSheet(); toast(t('Đã dừng')); },
   tredo: () => { TS.results = null; TS.cam = null; render(); },
   psize: (e, el) => { TS.sizes[el.dataset.k] = el.dataset.v; redivide(); },
+  pweek: (e, el) => { TS.perWeek = Math.max(1, TS.perWeek + +el.dataset.v); refreshSetup(); },
   psizeall: (e, el) => { for (const k of Object.keys(TS.suggestSize)) TS.sizes[k] = el.dataset.v; redivide(); },
   tsave: async () => {
     busy(); const R = TS.results, add = R.map(({ num, name, geom }) => ({ num, name, geom })), wardMap = Object.fromEntries(TS.wards.filter(w => w.key !== 'all').map(w => [w.key, w.code]));
     if (keeping()) {
       let whole = TS.whole || TS.boundary; const old = D.settings.boundary || (covered() && covered().geometry);
       try { if (old) whole = T.union(T.featureCollection([T.feature(old), T.feature(whole)])).geometry; } catch (e) {}
-      await api('PUT', '/territories', { add, boundary: whole, cuts: [...(D.settings.cuts || []), ...(TS.cuts || [])], wards: { ...(D.settings.wards || {}), ...wardMap } });
-    } else await api('PUT', '/territories', { replaceAll: true, add, boundary: TS.boundary, cuts: TS.cuts || [], wards: wardMap });
+      await api('PUT', '/territories', { add, boundary: whole, cuts: [...(D.settings.cuts || []), ...(TS.cuts || [])], stops: [...(D.settings.stops || []), ...(TS.stops || [])], wards: { ...(D.settings.wards || {}), ...wardMap } });
+    } else await api('PUT', '/territories', { replaceAll: true, add, boundary: TS.boundary, cuts: TS.cuts || [], stops: TS.stops || [], wards: wardMap });
     const n = R.length; TS = null; await load(); closeSheet(); stack = [['home']]; render(); toast(t('Đã lưu {n} khu vực', { n }));
   },
   emode: (e, el) => { ED.mode = el.dataset.v; ED.line = []; render(); },

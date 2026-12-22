@@ -111,3 +111,4 @@ select.field{appearance:auto}
 @media (prefers-reduced-motion:reduce){.pendemo path{animation:none!important}.pendemo .p2{stroke-dashoffset:0}}
 #ts-tools{display:flex;flex-direction:column;gap:10px}
 @media (max-width:600px){.dhint{font-size:15px}.dlevel{font-size:13px}.drow .seg{flex:1 1 100%}.drow .btn{flex:1 1 0;font-size:15px;padding:8px 6px;white-space:nowrap;gap:5px}}
+#ts-res{display:flex;flex-direction:column;gap:10px}
