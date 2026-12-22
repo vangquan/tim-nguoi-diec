@@ -71,7 +71,7 @@ window.I18N = {};
 ['Có phải người này không?', 'Is it this person?', '이 사람인가요?', 'この人ですか？'],
 ['Có {n} ô lớn. Đang tải đường nhỏ', '{n} large blocks. Loading small streets', '큰 블록 {n}개. 작은 길을 불러오는 중', '大きな街区{n}個。細い道を読み込み中'],
 ['Công bố', 'Publisher', '전도인', '伝道者'],
-['Cùng tìm', 'Searching together', '함께 다시 찾기', '一緒に探し直す'],
+['Cùng tìm', 'Searching together', '함께 찾기', '一緒に探す'],
 ['Cảm ơn! Khu vực đã xong', 'Thank you! Territory finished', '감사합니다! 구역을 마쳤습니다', 'ありがとう！区域が完了しました'],
 ['Cấp {n}', 'Level {n}', '{n}급', 'レベル{n}'],
 ['Cần có khu vực trước', 'Territories are needed first', '먼저 구역이 필요합니다', '先に区域が必要です'],
