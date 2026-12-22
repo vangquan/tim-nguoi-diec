@@ -41,6 +41,8 @@ Mỗi hội thánh có bot riêng. Sau bước này mọi người chỉ cần m
 4. Mở lại trang web của app một lần. App tự nối với bot và tự đặt nút **Mở app** trong khung chat.
 5. Bấm **Dùng trong Telegram** → **Mở Telegram** → **Start**.
 
+Để vào app nhanh hơn: trong @BotFather, gửi `/mybots` → chọn bot → **Bot Settings** → **Configure Mini App** → **Enable Mini App**, rồi gửi địa chỉ web của app. Sau đó mỗi người mở app một lần và bấm **Thêm vào màn hình chính**.
+
 Bot chỉ nhắn mã khu vực và tên người giữ khu vực. Bot không gửi tên, địa chỉ hay hình của người Điếc.
 
 ## Thêm vào màn hình chính

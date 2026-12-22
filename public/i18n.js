@@ -518,4 +518,6 @@ window.I18N = {};
 ['Xem tất cả và nhận khu vực. Không sửa thông tin người.', 'Sees everything and takes territories. Cannot edit people.', '모두 보고 구역을 받을 수 있습니다. 사람 정보는 수정할 수 없습니다.', 'すべて閲覧し区域を受け取れます。人の情報は編集できません。'],
 ['Giống giám thị vòng quanh, chỉ đến ngày hết quyền.', 'Same as circuit overseer, only until the end date.', '순회 감독자와 같으며 종료일까지만 유효합니다.', '巡回監督と同じで、終了日までです。'],
 ['Thiếu dữ liệu', 'Something is missing', '정보가 빠졌습니다', '情報が足りません'],
+['Thêm vào màn hình chính', 'Add to home screen', '홈 화면에 추가', 'ホーム画面に追加'],
+['Lần sau bấm một lần là vào app', 'Next time, one tap opens the app', '다음부터 한 번만 누르면 열립니다', '次からは一回押すだけで開きます'],
 ].forEach(([vi, en, ko, ja]) => { window.I18N[vi] = { en, ko, ja }; });

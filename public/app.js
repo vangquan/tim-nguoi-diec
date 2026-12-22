@@ -203,6 +203,8 @@ const row = p => `<button class="row" data-act="go" data-v="person" data-id="${p
 // ================= views =================
 const sub = s => `<span style="font-size:15px;font-weight:500">${s}</span>`;
 const tgCard = () => D.tg?.bot && !D.me.tg && !TG ? `<button class="card row" data-act="tglink" style="border-radius:16px">${ic('send')}<span class="tx"><b>${tt('Dùng trong Telegram')}</b><div class="s">${tt('Kết nối một lần, sau đó chỉ cần mở Telegram')}</div></span>${ic('chevron-right')}</button>` : '';
+let HS = null; // home screen shortcut: 'missed' or 'unknown' = can be offered
+const hsCard = () => HS === 'missed' || HS === 'unknown' ? `<button class="card row" data-act="hsadd" style="border-radius:16px">${ic('plus')}<span class="tx"><b>${tt('Thêm vào màn hình chính')}</b><div class="s">${tt('Lần sau bấm một lần là vào app')}</div></span>${ic('chevron-right')}</button>` : '';
 V.home = () => {
   const ts = D.territories, tot = ts.length;
   const done = ts.filter(x => x.status === 'done' || x.status === 'empty').length, going = ts.filter(x => x.status === 'going').length;
@@ -227,6 +229,7 @@ V.home = () => {
    <button class="tile" data-act="go" data-v="week">${ic('users')}<span>${tt('Tuần này tìm được {n} người', { n: week.length })}</span>${sub(tt('Bấm để xem'))}</button>
   </div>
   ${D.settings.remind && dueN ? `<button class="card row" data-act="go" data-v="due" style="border-radius:16px">${ic('bell')}<span class="tx"><b>${tt('{n} người gần bạn đã lâu chưa ai thăm', { n: dueN })}</b><div class="s">${tt('Hơn 60 ngày chưa thăm')}</div></span>${ic('chevron-right')}</button>` : ''}
+  ${hsCard()}
   ${near.length ? `<div><div class="grp">${tt('Gần bạn · chưa ai đi lại')}</div><div class="card">${near.map(x => `<div class="row"><span class="tag" style="background:${TC[D.territories.indexOf(x) % 6]}">${esc(x.num)}</span><button class="tx" data-act="go" data-v="terr" data-id="${x.id}" style="text-align:left"><b>${esc(x.name || t('Khu vực {n}', { n: x.num }))}</b><div class="s">${tt('Cách bạn {n} km', { n: km(tCenter(x), h).toFixed(1) })}</div></button>${canTake ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}" style="min-height:44px">${tt('Nhận')}</button>` : ''}</div>`).join('')}</div></div>` : ''}
   ${D.me.admin || D.me.editTerr || D.me.confirm ? `<div><div class="grp">${tt('Chỉ trưởng lão')}</div><button class="card row" data-act="go" data-v="admin" style="border-radius:16px">${ic('settings')}<span class="tx"><b>${tt('Quản lý')}</b><div class="s">${tt('Người dùng, khu vực, thùng rác, khóa')}</div></span>${pend ? `<span class="tag" style="background:var(--orange)">${tt('{n} việc', { n: pend })}</span>` : ''}${ic('chevron-right')}</button></div>` : ''}
   <button class="card row" data-act="tip" style="border-radius:16px">${ic('graduation-cap')}<span class="tx"><b>${tt('Chưa quen app?')}</b><div class="s">${tt('Giữ lâu một nút để xem video ký hiệu giải thích nút đó')}</div></span></button>
@@ -942,6 +945,7 @@ const A = {
     toast(t(D.tg && u.tg ? 'Đã giao {n} cho {u} và nhắn qua Telegram' : 'Đã giao {n} cho {u}', { n: x.num, u: u.name }), () => api('POST', `/territories/${x.id}/act`, { a: 'restore', prev }));
   },
   tglink: async () => { const r = await api('POST', '/tg/link'); if (TG) return TG.openTelegramLink(r.link); sheet(`<h2>${tt('Kết nối Telegram')}</h2><div>${tt('Bấm nút dưới, rồi bấm Bắt đầu (Start) trong Telegram. Link dùng được một lần, trong 15 phút.')}</div><a class="btn pri" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(r.link)}">${ic('send')}${tt('Mở Telegram')}</a><a class="btn" style="text-decoration:none;color:inherit" href="${esc(r.link.replace(/^https:\/\/t\.me\/(\w+)\?start=/, 'tg://resolve?domain=$1&start='))}">${tt('Không mở được? Mở thẳng app Telegram')}</a><button class="btn" data-act="tgcheck">${ic('check')}${tt('Tôi đã bấm Bắt đầu')}</button>`); },
+  hsadd: () => TG.addToHomeScreen(),
   tgcheck: async () => { await load(); closeSheet(); render(); toast(D.me.tg ? t('Đã kết nối Telegram') : t('Chưa kết nối. Xin bấm Bắt đầu trong Telegram.')); },
   backup: async () => { const r = await api('POST', '/backup-link'); if (TG) TG.openLink(r.link); else location.href = r.link; },
   done: (e, el) => { const x = terrById[el.dataset.id]; sheet(`<h2 style="text-align:center">${tt('Đã tìm hết khu vực {n}?', { n: x.num })}</h2><div class="grid2"><button class="btn" data-act="x">${tt('Chưa')}</button><button class="btn grn" data-act="dodone" data-id="${x.id}" data-a="done">${ic('check')}${tt('Đã tìm hết')}</button></div><button class="card row" data-act="dodone" data-id="${x.id}" data-a="empty" style="border-radius:16px">${ic('house')}<span class="tx"><b>${tt('Chỗ này không có người ở')}</b><div class="s">${tt('Toàn ruộng hoặc đất trống · trưởng lão sẽ xác nhận')}</div></span></button>`); },
@@ -1151,6 +1155,10 @@ if (TG) {
   const look = () => { document.documentElement.dataset.theme = TG.colorScheme; const c = TG.colorScheme === 'dark' ? '#000000' : '#F2F2F7'; if (tgv('6.1')) { try { TG.setHeaderColor(c); TG.setBackgroundColor(c); } catch (e) {} } };
   TG.ready(); TG.expand(); look(); TG.onEvent('themeChanged', look);
   if (tgv('7.7')) TG.disableVerticalSwipes(); // dragging the map must not close the app
+  if (tgv('8.0')) {
+    const seen = v => { HS = v; if (D && stack.length === 1 && !$('#sheetroot').innerHTML) render(); };
+    try { TG.checkHomeScreenStatus(seen); TG.onEvent('homeScreenAdded', () => seen('added')); } catch (e) {}
+  }
   if (tgv('6.1')) TG.BackButton.onClick(() => { if ($('#sheetroot').innerHTML) closeSheet(); else if ($('#dbar')) A.pendone(); else back(); });
 }
 start();
