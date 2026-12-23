@@ -99,3 +99,14 @@ export async function hook(req, env, db) {
   } else await reply('hello');
   return 200;
 }
+
+// For the "check the app" page: does the bot answer, and does it point at this app?
+export async function check(env, db, origin) {
+  if (!token(env)) return { state: 'none' };
+  try {
+    const b = await call(env, 'getMe'), h = await call(env, 'getWebhookInfo');
+    if (h.url !== origin + '/api/tg/hook') return { state: 'unlinked', bot: b.username };
+    if (h.last_error_date && Date.now() / 1000 - h.last_error_date < 3600 && h.pending_update_count > 0) return { state: 'late', bot: b.username };
+    return { state: 'ok', bot: b.username };
+  } catch (e) { return { state: /unauthorized|not found/i.test(e.message) ? 'badtoken' : 'noreply' }; }
+}

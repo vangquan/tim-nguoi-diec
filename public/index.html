@@ -7,7 +7,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="robots" content="noindex,nofollow">
 <title>Tìm người Điếc</title>
-<link rel="stylesheet" href="/vendor/maplibre-gl.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="manifest" href="/manifest.json">
 </head>
@@ -18,11 +17,8 @@
 <div id="sheetroot"></div>
 <script>
 // Only inside Telegram. Served from here, not telegram.org, so the app still opens where that site is blocked.
-try { if (/tgWebApp/.test(location.hash) || /tgWebApp/.test(sessionStorage.getItem('__telegram__initParams') || '')) document.write('<script src="/vendor/telegram-web-app.js"><\/script>'); } catch (e) {}
+try { if (/tgWebApp/.test(location.hash) || /tgWebApp/.test(sessionStorage.getItem('__telegram__initParams') || '')) document.write('<script src="/vendor/telegram-web-app.js?v=1"><\/script>'); } catch (e) {}
 </script>
-<script src="/vendor/maplibre-gl.js"></script>
-<script src="/vendor/turf.min.js"></script>
-<script src="/geo.js"></script>
 <script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>

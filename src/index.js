@@ -134,6 +134,7 @@ function cleanPerson(b) {
 }
 
 async function backup(db) {
+  await setSetting(db, 'lastBackup', day());
   const out = {};
   for (const t of ['users', 'territories', 'people', 'visits', 'thist', 'settings']) out[t] = (await db.prepare(`SELECT * FROM ${t}`).all()).results;
   return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="sao-luu-${day()}.json"` } });
@@ -159,6 +160,7 @@ async function api(req, env, url, ctx) {
   const lang = ['vi', 'en', 'ko', 'ja'].includes(body.lang) ? body.lang : 'vi';
   if (p === '/tg/login' && M === 'POST') {
     if (!who) return err(400, 'Thiếu dữ liệu');
+    if (count === 0) return J({ setup: true, name: who.name });
     if (owner) return owner.until && owner.until < day() ? err(403, 'Quyền dùng app đã hết hạn') : tgSession(db, owner.id, [db.prepare(`UPDATE users SET lang=? WHERE id=?`).bind(lang, owner.id)]);
     const inv = await db.prepare(`SELECT i.role FROM tg_pending t JOIN invites i ON i.hash=t.hash WHERE t.tg_id=? AND i.used=0 AND i.created>?`).bind(who.id, fresh()).first();
     return J({ join: !!inv, name: who.name, congregation: inv ? await setting(db, 'congregation', '') : '' });
@@ -208,6 +210,28 @@ async function api(req, env, url, ctx) {
   const botName = async () => (await setting(db, 'tg'))?.bot || null;
   if (p === '/tg/link' && M === 'POST') { const b = await botName(); return b && tg.token(env) ? J({ link: `https://t.me/${b}?start=l_${await oneTime('tg', 15 * 6e4)}` }) : err(400, 'Chưa có bot Telegram'); }
   if (p === '/tg/reset' && M === 'POST') { if (!u.admin) return err(403, 'Chỉ trưởng lão'); const r = await tg.ensure(env, db, url.origin, true); return !r ? err(400, 'Chưa có bot Telegram') : r.error ? err(400, r.error) : J(r); }
+  // ----- version, update, self-check -----
+  const HOOK = /^https:\/\/api\.cloudflare\.com\/client\/v4\/workers\/builds\/deploy_hooks\/[\w-]+$/, hookUrl = String(env.UPDATE_HOOK || '').trim();
+  if (p === '/version') {
+    if (!u.admin) return err(403, 'Chỉ trưởng lão');
+    const mine = await env.ASSETS.fetch(new Request(url.origin + '/version.json')).then(r => r.json()).catch(() => ({ v: 0 }));
+    const last = await fetch(env.UPDATE_RAW || 'https://raw.githubusercontent.com/vangquan/tim-nguoi-diec/stable/public/version.json', { signal: AbortSignal.timeout(8000), cf: { cacheTtl: 300 } }).then(r => r.ok ? r.json() : null).catch(() => null);
+    return J({ v: mine.v, date: mine.date, last: last && { v: last.v, date: last.date, notes: last.notes }, hook: HOOK.test(hookUrl) });
+  }
+  if (p === '/update' && M === 'POST') {
+    if (!u.admin) return err(403, 'Chỉ trưởng lão');
+    if (!HOOK.test(hookUrl)) return err(400, 'Chưa có UPDATE_HOOK');
+    const r = await fetch(env.UPDATE_TEST || hookUrl, { method: 'POST' }).catch(() => null);
+    if (!r || !r.ok) return err(502, 'Cloudflare chưa nhận lệnh cập nhật. Xin thử lại sau.');
+    await db.prepare(`INSERT INTO log VALUES(?,?,?)`).bind(now(), u.name, 'Cập nhật app').run();
+    return J({ ok: true });
+  }
+  if (p === '/check') {
+    if (!u.admin) return err(403, 'Chỉ trưởng lão');
+    let data = 'ok'; try { await setSetting(db, 'probe', now()); if (!await setting(db, 'probe')) data = 'bad'; } catch (e) { data = 'bad'; }
+    const n = await db.prepare(`SELECT (SELECT COUNT(*) FROM users WHERE removed=0 AND admin=1) admins, (SELECT COUNT(*) FROM people WHERE deleted_at IS NULL) people, (SELECT COUNT(*) FROM territories) terr`).first();
+    return J({ data, ...n, bot: await tg.check(env, db, url.origin), backup: await setting(db, 'lastBackup', null) });
+  }
   if (p === '/backup-link' && M === 'POST') { if (!u.admin) return err(403, 'Chỉ trưởng lão'); return J({ link: `${url.origin}/api/backup?k=${await oneTime('backup', 2 * 6e4)}` }); }
 
   // Who sees which saved person: everyone, or only those in a territory this user holds and those this user saved.
@@ -226,15 +250,17 @@ async function api(req, env, url, ctx) {
     ]);
     const people = ps.results.filter(x => (!x.deleted_at || u.admin) && sees(x)), shown = new Set(people.map(x => x.id));
     const count = {}; for (const x of ps.results) if (!x.deleted_at) count[x.territory_id] = (count[x.territory_id] || 0) + 1;
+    const gv = await setting(db, 'gv', '0'), same = url.searchParams.get('g') === gv; // shapes unchanged since this phone last got them
     return J({
+      gv, same,
       me: { id: u.id, name: u.name, role: u.role, roleName: ROLES[u.role], admin: !!u.admin, editTerr: can.editTerr(u), confirm: can.confirm(u), assign: can.assign(u), tg: !!u.tg_id, lock: can.lock(u), write: can.write(u), all: openAll },
       roles: ROLES,
-      territories: ts.results.map(t => ({ ...t, geom: JSON.parse(t.geom), n: count[t.id] || 0, ...(boss || t.status !== 'going' || t.by_id === u.id ? {} : { status_date: null, given_by: null }) })),
+      territories: ts.results.map(t => ({ ...t, geom: same ? undefined : JSON.parse(t.geom), n: count[t.id] || 0, ...(boss || t.status !== 'going' || t.by_id === u.id ? {} : { status_date: null, given_by: null }) })),
       people, visits: vs.results.filter(v => shown.has(v.person_id)), hist: boss ? hs.results : hs.results.filter(h => h.user_id === u.id),
       invites: u.admin ? (await db.prepare(`SELECT COUNT(*) n FROM invites WHERE used=0 AND created>?`).bind(fresh()).first()).n : 0,
       tg: tg.token(env) ? { bot: await botName() } : null,
       users: us.results.filter(x => !x.removed).map(x => ({ id: x.id, name: x.name, role: x.role, roleName: ROLES[x.role], admin: !!x.admin, until: x.until, tg: !!x.tg_id })),
-      settings: { congregation: await setting(db, 'congregation', ''), campaign: await setting(db, 'campaign', null), remind: await setting(db, 'remind', true), openPeople: !!await setting(db, 'openPeople', false), locked, boundary: await setting(db, 'boundary', null), cuts: await setting(db, 'cuts', []), stops: await setting(db, 'stops', []), wards: await setting(db, 'wards', {}) },
+      settings: { congregation: await setting(db, 'congregation', ''), campaign: await setting(db, 'campaign', null), remind: await setting(db, 'remind', true), openPeople: !!await setting(db, 'openPeople', false), locked, ...(same ? {} : { boundary: await setting(db, 'boundary', null), cuts: await setting(db, 'cuts', []), stops: await setting(db, 'stops', []), wards: await setting(db, 'wards', {}) }) },
     });
   }
 
@@ -338,6 +364,7 @@ async function api(req, env, url, ctx) {
     if (body.boundary) stmts.push(db.prepare(`INSERT INTO settings(k,v) VALUES('boundary',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(JSON.stringify(body.boundary)));
     if (body.replaceAll || body.remove?.length) stmts.push(ended);
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+    await setSetting(db, 'gv', rid(8));
     await reassignAll(db);
     return J({ ok: true });
   }

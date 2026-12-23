@@ -50,6 +50,15 @@ Bot chỉ nhắn mã khu vực và tên người giữ khu vực. Bot không g�
 - iPhone, iPad: mở bằng Safari → nút Chia sẻ → **Thêm vào MH chính**.
 - Android: mở bằng Chrome → menu ⋮ → **Thêm vào màn hình chính**.
 
+## Cập nhật
+
+Khi có bản mới, người quản lý thấy **Có bản mới** ở màn hình chính. Hội thánh tự chọn lúc cập nhật. Dữ liệu và cài đặt giữ nguyên.
+
+- **Không cần cài gì thêm:** Cloudflare → **Workers & Pages** → chọn app → **Deployments** → lần build trên cùng → **Retry build**.
+- **Cập nhật bằng một nút trong app** (cài một lần): **Settings** → **Builds** → **Deploy Hooks** → đặt tên, chọn nhánh `main` → **Create** → chép địa chỉ. Rồi vào **Runtime variables and secrets** → **+ Add variable** → Type **Secret**, tên `UPDATE_HOOK`, dán địa chỉ → **Deploy**. Địa chỉ này như mật khẩu.
+
+Bản mới lấy từ nhánh `stable` của kho gốc. Muốn giữ nguyên bản đang dùng, đặt build variable `NO_UPDATE` = `1`.
+
 ## Vai trò
 
 | Vai trò | Xem | Thêm, sửa người | Khu vực |

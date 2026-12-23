@@ -1,6 +1,6 @@
 // Heavy territory work runs here so the page never freezes.
 // Streets, lanes and paths come from the map tiles, per ward as soon as the ward is chosen, and are kept for 30 days.
-importScripts('/vendor/turf.min.js', '/vendor/vector-tile.js', '/geo.js', '/trace.js');
+importScripts('/vendor/turf.min.js?v=1', '/vendor/vector-tile.js?v=1', '/geo.js', '/trace.js');
 const DB = 'tnd-geo', ST = 'prep', KEEP = 30 * 864e5;
 const db = () => new Promise((ok, no) => { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore(ST); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const get = async k => { try { const d = await db(); return await new Promise(ok => { const q = d.transaction(ST).objectStore(ST).get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }); } catch (e) { return null; } };

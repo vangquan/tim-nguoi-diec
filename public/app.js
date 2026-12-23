@@ -2,7 +2,23 @@
 {
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const BLANK = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#EFEDE8' } }] };
-const T = window.turf;
+let T = null; // turf: comes with the map, after the first screen
+// The map code is large (about 450 KB), so it loads after the first screen and is then kept by the phone.
+let LIB = false, libP = null;
+const addTag = (tag, a) => new Promise((ok, no) => { const e = document.createElement(tag); Object.assign(e, a); e.onload = ok; e.onerror = () => { e.remove(); no(new Error(t('Bản đồ chưa tải được vì mạng yếu.'))); }; document.head.appendChild(e); });
+function libs() {
+  return libP ||= Promise.all([
+    addTag('link', { rel: 'stylesheet', href: '/vendor/maplibre-gl.css?v=1' }),
+    window.maplibregl || addTag('script', { src: '/vendor/maplibre-gl.js?v=1' }),
+    (window.turf ? Promise.resolve() : addTag('script', { src: '/vendor/turf.min.js?v=1' })).then(() => window.Geo || addTag('script', { src: '/geo.js' })),
+  ]).then(() => { T = window.turf; LIB = true; }).catch(e => { libP = null; throw e; });
+}
+// Small versions of what the first screens need, so they work before the map code is there.
+const ringsOf = g => g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+const boxOf = g => { const b = [Infinity, Infinity, -Infinity, -Infinity]; for (const p of ringsOf(g)) for (const [x, y] of p[0]) { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } return b; };
+const inRing = (x, y, r) => { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [a, b] = r[i], [d, e] = r[j]; if ((b > y) !== (e > y) && x < (d - a) * (y - b) / (e - b) + a) c = !c; } return c; };
+const inGeom = ([x, y], g) => ringsOf(g).some(p => inRing(x, y, p[0]) && !p.slice(1).some(h => inRing(x, y, h)));
+const metresApart = ([a, b], [c, d]) => { const k = Math.PI / 180, x = (c - a) * Math.cos((b + d) / 2 * k), y = d - b; return Math.sqrt(x * x + y * y) * k * 6371000; };
 const TG = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const tgv = v => TG && TG.isVersionAtLeast(v);
 const $ = s => document.querySelector(s);
@@ -30,15 +46,18 @@ const RES = new Proxy(RES_, { get: (o, k) => o[k] && [t(o[k][0]), o[k][1]] });
 let D = null;
 let TOK = null; // session inside Telegram, kept in memory only
 async function tgLogin() { const r = await api('POST', '/tg/login', { initData: TG.initData, lang: LANG }, true); TOK = r.token || null; return r; }
-async function api(method, path, body, plain) {
+async function api(method, path, body, plain, tried) {
   // A weak signal must end in "no network", never in a screen that waits for ever.
   const stop = new AbortController(), tm = setTimeout(() => stop.abort(), path === '/territories' ? 90000 : 25000);
   let r, j;
   try {
     r = await fetch('/api' + path, { method, signal: stop.signal, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(TOK && !plain ? { authorization: 'Bearer ' + TOK } : {}) }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
     j = await r.json().catch(e => { if (stop.signal.aborted || r.ok) throw e; return {}; });
-  } catch (e) { const x = new Error(t('Chưa có mạng')); x.offline = true; throw x; }
-  finally { clearTimeout(tm); }
+  } catch (e) {
+    clearTimeout(tm);
+    if (method === 'GET' && !tried && !stop.signal.aborted) { await new Promise(ok => setTimeout(ok, 1500)); return api(method, path, body, plain, true); } // one short drop is not "no network"
+    const x = new Error(t('Chưa có mạng')); x.offline = true; throw x;
+  } finally { clearTimeout(tm); }
   if (r.status === 401 && TOK && !plain) { TOK = null; const l = await tgLogin().catch(() => ({})); if (l.token) return api(method, path, body); }
   if (!r.ok) { const x = new Error(t(j.error || 'Lỗi {n}', { n: r.status })); x.status = r.status; x.data = j; throw x; }
   return j;
@@ -46,7 +65,20 @@ async function api(method, path, body, plain) {
 const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 // After something was saved: a failed refresh is not a failed save.
 const reload = () => load().catch(() => {});
-async function load() { D = await api('GET', '/state'); index(); }
+// Territory shapes are large and rarely change: the phone keeps them and the server sends them only when they changed.
+const GK = 'tnd-geo';
+let GEO = (() => { try { return JSON.parse(localStorage.getItem(GK)); } catch (e) { return null; } })();
+async function load() {
+  let d = await api('GET', '/state' + (GEO ? '?g=' + encodeURIComponent(GEO.gv) : ''));
+  if (d.same && !d.territories.every(x => GEO.g[x.id])) d = await api('GET', '/state');
+  if (d.same) { for (const x of d.territories) x.geom = GEO.g[x.id]; Object.assign(d.settings, GEO.s); }
+  else {
+    const { boundary, cuts, stops, wards } = d.settings;
+    GEO = { gv: d.gv, g: Object.fromEntries(d.territories.map(x => [x.id, x.geom])), s: { boundary, cuts, stops, wards } };
+    try { localStorage.setItem(GK, JSON.stringify(GEO)); } catch (e) { try { localStorage.removeItem(GK); } catch (x) {} }
+  }
+  D = d; index();
+}
 let byId = {}, terrById = {}, visitsBy = {};
 function index() {
   byId = Object.fromEntries(D.people.map(p => [p.id, p]));
@@ -107,14 +139,20 @@ document.addEventListener('visibilitychange', async () => {
 addEventListener('online', flush); setInterval(flush, 30000);
 
 // ---------- location ----------
-let POS = null;
-const webLocate = () => { if (navigator.geolocation) navigator.geolocation.watchPosition(p => { POS = [p.coords.longitude, p.coords.latitude]; }, () => {}, { enableHighAccuracy: true, maximumAge: 20000 }); };
+let POS = null, ACC = null;
+function setPos(p, acc) {
+  POS = p; ACC = acc || null;
+  if (F && !F.placed && stack[stack.length - 1][0] === 'new') { // the form was opened before the phone knew where it was
+    F.placed = true; [F.lng, F.lat] = p; if (maps[0]) maps[0].jumpTo({ center: p, zoom: 17 }); const e = $('#pickt'); if (e) e.innerHTML = pickTxt(terrAt(p));
+  }
+}
+const webLocate = () => { if (navigator.geolocation) navigator.geolocation.watchPosition(p => setPos([p.coords.longitude, p.coords.latitude], p.coords.accuracy), () => {}, { enableHighAccuracy: true, maximumAge: 20000 }); };
 const LM = tgv('8.0') ? TG.LocationManager : null;
 let lmOff = false;
 // Telegram asks for permission once per person; the web way would ask again each time the app opens.
 function tgLocate(cb = () => {}) {
   if (!LM || lmOff) return cb(false);
-  const get = () => { if (!LM.isLocationAvailable) { lmOff = true; webLocate(); return cb(false); } try { LM.getLocation(d => { if (d) POS = [d.longitude, d.latitude]; cb(!!d); }); } catch (e) { cb(false); } };
+  const get = () => { if (!LM.isLocationAvailable) { lmOff = true; webLocate(); return cb(false); } try { LM.getLocation(d => { if (d) setPos([d.longitude, d.latitude], d.horizontal_accuracy); cb(!!d); }); } catch (e) { cb(false); } };
   try { LM.isInited ? get() : LM.init(get); } catch (e) { lmOff = true; webLocate(); cb(false); }
 }
 function startLocate() {
@@ -122,10 +160,11 @@ function startLocate() {
   const again = ok => { if (ok) setTimeout(() => document.hidden ? again(true) : tgLocate(again), 15000); };
   tgLocate(again);
 }
-const here = () => POS || (D.territories.length ? T.centroid(T.featureCollection(D.territories.map(t => T.feature(t.geom)))).geometry.coordinates : [105.78, 20.97]);
-const km = (a, b) => T.distance(a, b);
-const tCenter = t => (t._c ||= T.centroid(T.feature(t.geom)).geometry.coordinates);
-const terrAt = ll => D.territories.find(t => T.booleanPointInPolygon(ll, T.feature(t.geom)));
+const mid = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+const here = () => POS || (D.territories.length ? mid(D.territories.reduce((a, t) => { const b = t._b ||= boxOf(t.geom); return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]; }, [180, 90, -180, -90])) : [105.78, 20.97]);
+const km = (a, b) => metresApart(a, b) / 1000;
+const tCenter = t => mid(t._b ||= boxOf(t.geom));
+const terrAt = ll => D.territories.find(t => { const b = t._b ||= boxOf(t.geom); return ll[0] >= b[0] && ll[0] <= b[2] && ll[1] >= b[1] && ll[1] <= b[3] && inGeom(ll, t.geom); });
 
 // ---------- toast and sheets ----------
 let tTimer, tUndo;
@@ -141,7 +180,8 @@ let maps = []; window.tndMaps = () => maps; window.tndFaces = () => facesAll;
 const go = (...v) => { stack.push(v); render(); scrollTo(0, 0); };
 const back = () => { if (stack.length > 1) stack.pop(); render(); scrollTo(0, 0); };
 const bar = (title, right = '') => `<div class="bar">${stack.length > 1 && !tgv('6.1') ? `<button class="back" data-act="back">${ic('chevron-left')}${tt('Quay lại')}</button>` : '<span class="sp"></span>'}<div class="t">${esc(title)}</div><span class="sp">${right}</span></div>`;
-const vbtn = n => `<button class="btn" data-act="slv" data-n="${tt(n)}" style="min-height:40px;font-size:15px;padding:6px 10px">${ic('play')}${tt('Video')}</button>`;
+const SLV = false; // turn on when the sign-language videos exist
+const vbtn = n => !SLV ? '' : `<button class="btn" data-act="slv" data-n="${tt(n)}" style="min-height:40px;font-size:15px;padding:6px 10px">${ic('play')}${tt('Video')}</button>`;
 const V = {}, MOUNT = {};
 function render() {
   maps.forEach(m => { try { m.remove(); } catch (e) {} }); maps = [];
@@ -149,8 +189,24 @@ function render() {
   const banner = q ? `<div class="banner">${ic('wifi-off')}${tt('Chưa có mạng · {n} mục đang chờ gửi', { n: q })}</div>` : '';
   const [v, ...a] = stack[stack.length - 1];
   if (tgv('6.1')) TG.BackButton[stack.length > 1 ? 'show' : 'hide']();
+  if (NEEDLIB.includes(v) && !LIB) { screen(`${ic('map')}<h1>${tt('Đang tải bản đồ')}</h1><div style="color:var(--sub)">${tt('Lần đầu có thể lâu nếu mạng yếu. Lần sau sẽ nhanh.')}</div>`); return withLibs(); }
   $('#app').innerHTML = banner + V[v](...a);
-  if (MOUNT[v]) MOUNT[v](...a);
+  if (!MOUNT[v]) return;
+  if (LIB) MOUNT[v](...a); else { const b = $('#m') || $('#pick'); if (b) b.insertAdjacentHTML('afterbegin', `<div class="mapwait">${tt('Đang tải bản đồ')}</div>`); withLibs(); }
+}
+const NEEDLIB = ['setupTerr', 'editTerr'];
+// Everything else on the screen can already be used while the map is still on its way.
+function withLibs() {
+  const at = stack[stack.length - 1];
+  libs().then(() => {
+    if (stack[stack.length - 1] !== at) return;
+    if (NEEDLIB.includes(at[0]) || (at[0] === 'terr' && idle())) return render();
+    document.querySelectorAll('.mapwait').forEach(e => e.remove()); MOUNT[at[0]]?.(...at.slice(1));
+  }).catch(() => {
+    if (stack[stack.length - 1] !== at) return;
+    const h = `${tt('Bản đồ chưa tải được vì mạng yếu.')}<button class="btn" data-act="maplib">${ic('rotate-ccw')}${tt('Thử lại')}</button>`;
+    const w = document.querySelector('.mapwait'); if (w) w.innerHTML = h; else screen(`${ic('wifi-off')}<div>${h}</div>`);
+  });
 }
 
 // ---------- maps ----------
@@ -180,7 +236,13 @@ function pplFC() {
   return { type: 'FeatureCollection', features: live().map(p => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] }, properties: { id: p.id, k: !p.met ? 'lead' : p.deaf ? 'deaf' : 'hear', t: p.met ? (pName(p).split(' ').pop() || '?')[0] : '?' } })) };
 }
 function makeMap(el, { center, zoom = 14, bounds, people = true, focus = null, onTerr, onPerson, locate = false }) {
-  const m = new maplibregl.Map({ container: el, style: STYLE, center: center || here(), zoom, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false });
+  let m;
+  try { m = new maplibregl.Map({ container: el, style: STYLE, center: center || here(), zoom, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, pixelRatio: Math.min(window.devicePixelRatio || 1, 2), fadeDuration: 0, maxTileCacheSize: 60 }); }
+  catch (e) { // a phone that cannot draw maps: the rest of the app still works
+    el.innerHTML = `<div class="mapwait">${tt('Máy này không vẽ được bản đồ. Các phần khác vẫn dùng được.')}</div>`;
+    const c = center || here(), no = new Proxy(function () {}, { get: (o, k) => k === 'getCenter' ? () => ({ lng: c[0], lat: c[1] }) : k === 'then' ? undefined : no, apply: () => no });
+    return no;
+  }
   m.touchZoomRotate.disableRotation();
   maps.push(m);
   let fell = false;
@@ -253,14 +315,14 @@ V.home = () => {
   <div class="grid2">
    <button class="tile" data-act="go" data-v="terrs" style="background:var(--blue);color:#fff">${ic('map-pin')}<span>${tt('Khu vực của tôi')}</span>${sub(tt('{n} khu vực đang đi', { n: mine }))}</button>
    <button class="tile" data-act="go" data-v="map">${ic('map')}<span>${tt('Bản đồ')}</span>${sub(tt('{n} người', { n: live().length }))}</button>
-   ${camp ? `<button class="tile" data-act="go" data-v="camp" style="background:light-dark(#FFF4E5,#2A1E0E)">${ic('mail')}<span>${tt('Mời dự {n}', { n: camp.name })}</span>${sub(tt('Đã mời {a} trên {b}', { a: invd, b: inv.length }))}</button>` : ''}
+   ${camp ? `<button class="tile" data-act="go" data-v="camp" style="background:var(--warn)">${ic('mail')}<span>${tt('Mời dự {n}', { n: camp.name })}</span>${sub(tt('Đã mời {a} trên {b}', { a: invd, b: inv.length }))}</button>` : ''}
    <button class="tile" data-act="go" data-v="week">${ic('users')}<span>${tt('Tuần này tìm được {n} người', { n: week.length })}</span>${sub(tt('Bấm để xem'))}</button>
   </div>
   ${D.settings.remind && dueN ? `<button class="card row" data-act="go" data-v="due" style="border-radius:16px">${ic('bell')}<span class="tx"><b>${tt('{n} người gần bạn đã lâu chưa ai thăm', { n: dueN })}</b><div class="s">${tt('Hơn 60 ngày chưa thăm')}</div></span>${ic('chevron-right')}</button>` : ''}
-  ${hsCard()}
+  ${updCard()}${hsCard()}
   ${near.length ? `<div><div class="grp">${tt('Gần bạn · chưa ai đi lại')}</div><div class="card">${near.map(x => `<div class="row"><span class="tag" style="background:${TC[D.territories.indexOf(x) % 6]}">${esc(x.num)}</span><button class="tx" data-act="go" data-v="terr" data-id="${x.id}" style="text-align:left"><b>${esc(x.name || t('Khu vực {n}', { n: x.num }))}</b><div class="s">${tt('Cách bạn {n} km', { n: km(tCenter(x), h).toFixed(1) })}</div></button>${canTake ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}" style="min-height:44px">${tt('Nhận')}</button>` : ''}</div>`).join('')}</div></div>` : ''}
   ${D.me.admin || D.me.editTerr || D.me.confirm ? `<div><div class="grp">${tt('Chỉ trưởng lão')}</div><button class="card row" data-act="go" data-v="admin" style="border-radius:16px">${ic('settings')}<span class="tx"><b>${tt('Quản lý')}</b><div class="s">${tt('Người dùng, khu vực, thùng rác, khóa')}</div></span>${pend ? `<span class="tag" style="background:var(--orange)">${tt('{n} việc', { n: pend })}</span>` : ''}${ic('chevron-right')}</button></div>` : ''}
-  <button class="card row" data-act="tip" style="border-radius:16px">${ic('graduation-cap')}<span class="tx"><b>${tt('Chưa quen app?')}</b><div class="s">${tt('Giữ lâu một nút để xem video ký hiệu giải thích nút đó')}</div></span></button>
+  <button class="card row" data-act="go" data-v="check" style="border-radius:16px">${ic('circle-check')}<span class="tx"><b>${tt('Kiểm tra app')}</b><div class="s">${tt('Khi app chạy không đúng, bấm vào đây trước')}</div></span>${ic('chevron-right')}</button>
   <div><div class="grp">${tt('Ngôn ngữ')}</div>${langPicker()}</div>
   ${tgCard()}
   ${TG ? '' : `<div class="note" style="text-align:center">${tt('Thêm app vào màn hình chính: trong Safari bấm Chia sẻ rồi "Thêm vào MH chính".')}</div>`}
@@ -293,7 +355,7 @@ V.person = id => {
 
 // ----- new / edit person -----
 let F = null;
-const newForm = (o = {}) => ({ met: true, deaf: true, gender: null, name: '', birth: '', age: '', sign: null, note: '', photo: null, lng: here()[0], lat: here()[1], with_id: null, ...o });
+const newForm = (o = {}) => ({ met: true, deaf: true, gender: null, name: '', birth: '', age: '', sign: null, note: '', photo: null, lng: here()[0], lat: here()[1], placed: !!POS, with_id: null, ...o });
 const pickTxt = x => (x ? tt('Khu vực {n}', { n: x.num }) : tt('Ngoài các khu vực')) + ' · ' + tt('kéo bản đồ để chỉnh chỗ');
 V.new = () => {
   const f = F;
@@ -315,7 +377,8 @@ V.new = () => {
 };
 MOUNT.new = () => {
   const m = makeMap($('#pick'), { center: [F.lng, F.lat], zoom: 17, people: true });
-  m.on('moveend', () => { const c = m.getCenter(); F.lng = +c.lng.toFixed(6); F.lat = +c.lat.toFixed(6); $('#pickt').innerHTML = pickTxt(terrAt([F.lng, F.lat])); });
+  m.on('dragend', () => { F.placed = true; });
+  m.on('moveend', () => { if (!F) return; const c = m.getCenter(); F.lng = +c.lng.toFixed(6); F.lat = +c.lat.toFixed(6); $('#pickt').innerHTML = pickTxt(terrAt([F.lng, F.lat])); });
 };
 function readForm() { if (!F) return; for (const [k, id] of [['name', 'fname'], ['birth', 'fbirth'], ['age', 'fage'], ['note', 'fnote'], ['with_id', 'fwith']]) { const e = document.getElementById(id); if (e) F[k] = e.value; } }
 async function savePerson(sure) {
@@ -360,7 +423,7 @@ V.terr = id => {
   const st = stopsIn(x);
   return `${bar(t('Khu vực {n}', { n: x.num }))}<div class="pad" style="display:flex;flex-direction:column;gap:12px">
   <div id="m" class="minimap" style="height:300px"></div>
-  ${x.name || st.length ? `<div class="card">${x.name ? `<div class="row">${ic('signpost')}<span class="tx"><b>${tt('Xóm, đường chính')}</b><div class="s">${esc(x.name)}</div></span></div>` : ''}${st.length ? `<div class="row"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="#FF7A00" stroke="#fff" stroke-width="2"/></svg><span class="tx"><b>${tt('{n} điểm nên ghé hỏi · khoảng {h} giờ', { n: st.length, h: hrs(Math.max(30, Geo.roundTime(st)) / 60) })}</b><div class="s">${tt('Hỏi một hai nhà ở mỗi điểm, rồi đi tiếp.')}</div></span></div>` : ''}</div>` : ''}
+  ${x.name || st.length ? `<div class="card">${x.name ? `<div class="row">${ic('signpost')}<span class="tx"><b>${tt('Xóm, đường chính')}</b><div class="s">${esc(x.name)}</div></span></div>` : ''}${st.length ? `<div class="row"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="#FF7A00" stroke="#fff" stroke-width="2"/></svg><span class="tx"><b>${LIB ? tt('{n} điểm nên ghé hỏi · khoảng {h} giờ', { n: st.length, h: hrs(Math.max(30, Geo.roundTime(st)) / 60) }) : tt('{n} điểm nên ghé hỏi', { n: st.length })}</b><div class="s">${tt('Hỏi một hai nhà ở mỗi điểm, rồi đi tiếp.')}</div></span></div>` : ''}</div>` : ''}
   <div class="chips"><span class="chip" style="color:${ST[x.status][1]}">${stLine(x)}${x.status_date ? ' · ' + fmt(x.status_date) : ''}</span>${x.status === 'empty' && x.checked ? `<span class="chip">${tt('Xem lại sau {d}', { d: fmt(String(+x.checked.slice(0, 4) + 2) + x.checked.slice(4)) })}</span>` : ''}</div>
   ${canTake && (x.status === 'none' || x.status === 'done') ? `<button class="btn pri" data-act="tact" data-a="take" data-id="${x.id}">${ic('flag')}${tt('Nhận khu vực này')}</button>` : ''}
   ${mine ? `<div class="grid2"><button class="btn" data-act="tact" data-a="return" data-id="${x.id}">${ic('rotate-ccw')}${tt('Trả lại')}</button><button class="btn grn" data-act="done" data-id="${x.id}">${ic('circle-check')}${tt('Đã tìm hết')}</button></div>` : ''}
@@ -369,7 +432,7 @@ V.terr = id => {
   ${histHTML(x)}
   <div class="note">${tt('Nhà ở bên nào của đường ranh giới thì thuộc khu vực bên đó. Nhà trong hẻm thuộc khu vực nơi đầu hẻm.')}</div></div>`;
 };
-MOUNT.terr = id => { const x = terrById[id], m = makeMap($('#m'), { bounds: T.bbox(T.feature(x.geom)), focus: x.id, onPerson: pid => go('person', pid) }); m.on('load', () => { addStops(m); m.getSource('stops').setData(stopsFC(stopsIn(x))); for (const l of ['ppl', 'ppl-t']) if (m.getLayer(l)) m.moveLayer(l); }); };
+MOUNT.terr = id => { const x = terrById[id], m = makeMap($('#m'), { bounds: boxOf(x.geom), focus: x.id, onPerson: pid => go('person', pid) }); m.on('load', () => { addStops(m); m.getSource('stops').setData(stopsFC(stopsIn(x))); for (const l of ['ppl', 'ppl-t']) if (m.getLayer(l)) m.moveLayer(l); }); };
 
 const plist = (title, arr) => `${bar(title)}<div class="pad"><div class="card">${arr.map(row).join('') || `<div class="row s">${tt('Không có ai.')}</div>`}</div></div>`;
 V.week = () => plist(t('Tuần này tìm được'), live().filter(p => daysSince(p.created) <= 7).sort((a, b) => b.created.localeCompare(a.created)));
@@ -380,6 +443,48 @@ V.camp = () => {
   <div class="grp">${tt('Chưa mời · gần bạn trước')}</div><div class="card">${inv.filter(p => !p.invited).sort((a, b) => km([a.lng, a.lat], h) - km([b.lng, b.lat], h)).map(p => `<div class="row">${av(p)}<button class="tx" data-act="go" data-v="person" data-id="${p.id}" style="text-align:left"><b>${esc(pName(p))}</b><div class="s">${tt('Khu vực {n}', { n: tNum(p.territory_id) })}</div></button>${D.me.write ? `<button class="btn" data-act="invite" data-id="${p.id}" style="min-height:44px;font-size:15px">${ic('mail')}${tt('Bấm khi đã mời')}</button>` : ''}</div>`).join('') || `<div class="row s">${tt('Đã mời hết.')}</div>`}</div></div>`;
 };
 
+// ----- check the app: finds what is wrong and says how to fix it -----
+let CK = [];
+const CKI = { ok: ['circle-check', 'var(--green)'], warn: ['triangle-alert', 'var(--orange)'], bad: ['x', 'var(--red)'], wait: ['clock', 'var(--mute)'] };
+const ckRow = c => `<div class="row"><span style="color:${CKI[c.st][1]};display:flex">${ic(CKI[c.st][0])}</span><span class="tx"><b>${c.name}</b><div class="s">${c.say || tt('Đang kiểm tra')}</div>${c.act ? `<button class="btn" data-act="${c.act[0]}" style="margin-top:8px;min-height:44px;font-size:15px">${c.act[1]}</button>` : ''}</span></div>`;
+const ckHTML = () => { const bad = CK.filter(c => c.st === 'bad' || c.st === 'warn').length, wait = CK.some(c => c.st === 'wait'); return `<div class="card pad" style="font-size:20px;font-weight:700;color:${wait ? 'var(--sub)' : bad ? 'var(--orange)' : 'var(--green)'}">${wait ? tt('Đang kiểm tra') : bad ? tt('Có {n} việc cần xem', { n: bad }) : tt('Mọi thứ đều chạy tốt')}</div>${[['me', 'Điện thoại này'], ['app', 'App của hội thánh']].map(([k, n]) => { const l = CK.filter(c => c.of === k); return l.length ? `<div class="grp">${tt(n)}</div><div class="card">${l.map(ckRow).join('')}</div>` : ''; }).join('')}<button class="btn" data-act="recheck" style="width:100%;margin-top:14px">${ic('rotate-ccw')}${tt('Kiểm tra lại')}</button>`; };
+V.check = () => `${bar(t('Kiểm tra app'))}<div class="pad" id="ck">${ckHTML()}</div>`;
+MOUNT.check = () => { if (!CK.length) runCheck(); };
+async function runCheck() {
+  const run = CK = [], show = () => { const e = $('#ck'); if (e && run === CK) e.innerHTML = ckHTML(); };
+  const add = (of, name) => { const c = { of, name: tt(name), st: 'wait' }; run.push(c); return (st, say, act) => { c.st = st; c.say = say; c.act = act; show(); }; };
+  const net = add('me', 'Mạng'), q = add('me', 'Chờ gửi'), loc = add('me', 'Vị trí'), map = add('me', 'Bản đồ');
+  const adm = D.me.admin ? { data: add('app', 'Dữ liệu'), bot: add('app', 'Bot Telegram'), ver: add('app', 'Phiên bản'), two: add('app', 'Người quản lý'), bak: add('app', 'Bản sao lưu') } : null;
+  show();
+  const n = queue().length; q(n ? 'warn' : 'ok', n ? tt('{n} mục chưa gửi. Giữ app mở khi có mạng.', { n }) : tt('Không có gì đang chờ'));
+  const t0 = Date.now(); let on = false;
+  try { await api('GET', '/state?g=' + encodeURIComponent(GEO?.gv || '')); on = true; const ms = Date.now() - t0; net(ms > 4000 ? 'warn' : 'ok', ms > 4000 ? tt('Mạng yếu. App vẫn chạy nhưng chậm.') : tt('Tốt')); } catch (e) { net('bad', e.offline ? tt('Không có mạng. Người mới lưu được giữ lại và tự gửi sau.') : esc(e.message)); }
+  if (POS) loc(ACC > 80 ? 'warn' : 'ok', ACC > 80 ? tt('Chỉ đúng trong khoảng {n} m. Ra chỗ thoáng rồi thử lại.', { n: Math.round(ACC) }) : tt('Tốt'));
+  else loc('warn', TG ? tt('Chưa có vị trí. Mở cài đặt của điện thoại, cho Telegram dùng vị trí.') : tt('Chưa có vị trí. Cho trình duyệt dùng vị trí.'), ['ckloc', tt('Thử lấy vị trí')]);
+  (async () => {
+    try { await libs(); } catch (e) { return map('bad', tt('Bản đồ chưa tải được vì mạng yếu.')); }
+    let gl = null; try { const c = document.createElement('canvas'); gl = c.getContext('webgl2') || c.getContext('webgl'); gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch (e) {}
+    if (!gl) return map('bad', tt('Máy này không vẽ được bản đồ. Các phần khác vẫn dùng được.'));
+    try { const r = await fetch(STYLE, { cache: 'no-store' }); if (!r.ok) throw 0; map('ok', tt('Tốt')); } catch (e) { map('warn', tt('Dịch vụ bản đồ chưa trả lời. Thường tự hết sau một lúc.')); }
+  })();
+  if (!adm) return;
+  if (!on) { for (const k in adm) adm[k]('warn', tt('Cần có mạng để kiểm tra')); return; }
+  try {
+    const c = await api('GET', '/check');
+    adm.data(c.data === 'ok' ? 'ok' : 'bad', c.data === 'ok' ? tt('{a} khu vực, {b} người đã lưu', { a: c.terr, b: c.people }) : tt('Không ghi được dữ liệu. Vào Cloudflare, mở mục D1 xem có hết dung lượng không.'));
+    const b = { ok: ['ok', tt('Đang chạy: {b}', { b: '@' + c.bot.bot })], none: ['warn', tt('Chưa có mã bot. Làm theo phần 2 và 3 của bản hướng dẫn.')], badtoken: ['bad', tt('Mã bot không đúng hoặc đã đổi. Lấy mã mới từ BotFather, rồi thay BOT_TOKEN trên Cloudflare.')], unlinked: ['bad', tt('Bot chưa nối với app này.'), ['tgreset', tt('Nối lại bot')]], late: ['warn', tt('Telegram gửi tin đến app bị chậm. Thường tự hết sau một lúc.'), ['tgreset', tt('Nối lại bot')]], noreply: ['warn', tt('Telegram chưa trả lời. Xin thử lại sau.')] }[c.bot.state]; adm.bot(...b);
+    adm.two(c.admins > 1 ? 'ok' : 'warn', c.admins > 1 ? tt('{n} người có quyền quản lý', { n: c.admins }) : tt('Chỉ có một người. Nên thêm một trưởng lão, phòng khi người này mất điện thoại.'));
+    const old = c.backup ? daysSince(c.backup) : null;
+    adm.bak(old != null && old <= 90 ? 'ok' : c.people ? 'warn' : 'ok', old == null ? tt('Chưa tải bản sao lưu nào') : tt('Lần gần nhất: {d}', { d: fmt(c.backup) }), old == null || old > 90 ? ['backup', tt('Tải bản sao lưu')] : null);
+  } catch (e) { for (const k of ['data', 'bot', 'two', 'bak']) adm[k]('warn', esc(e.message)); }
+  try { VER = await api('GET', '/version'); adm.ver(!VER.last ? 'warn' : VER.last.v > VER.v ? 'warn' : 'ok', !VER.last ? tt('Bản {n}. Chưa hỏi được có bản mới hay không.', { n: VER.v }) : VER.last.v > VER.v ? tt('Có bản mới') : tt('Bản {n}, mới nhất', { n: VER.v }), VER.last?.v > VER.v ? ['upd', tt('Xem bản mới')] : null); } catch (e) { adm.ver('warn', esc(e.message)); }
+}
+// ----- updates: the elders decide when -----
+let VER = null;
+const isNew = () => VER?.last && VER.last.v > VER.v;
+const updCard = () => D.me.admin && isNew() ? `<button class="card row" data-act="upd" style="border-radius:16px;width:100%">${ic('sparkles')}<span class="tx"><b>${tt('Có bản mới')}</b><div class="s">${esc(VER.last.notes?.[LANG] || VER.last.notes?.vi || '')}</div></span>${ic('chevron-right')}</button>` : '';
+async function askVersion() { if (!D.me.admin) return; try { VER = await api('GET', '/version'); if (isNew() && ['home', 'admin'].includes(stack[stack.length - 1][0]) && idle()) { const y = scrollY; render(); scrollTo(0, y); } } catch (e) {} }
+
 // ----- admin -----
 const arow = (act, icon, title, subt, extra = '') => `<button class="row" data-act="${act}" ${extra}>${ic(icon)}<span class="tx"><b>${title}</b>${subt ? `<div class="s">${subt}</div>` : ''}</span></button>`;
 V.admin = () => {
@@ -387,7 +492,7 @@ V.admin = () => {
   const trash = D.people.filter(p => p.deleted_at);
   const demoN = D.people.filter(p => p.demo).length;
   const S = D.settings;
-  return `${bar(t('Quản lý'))}<div class="pad">
+  return `${bar(t('Quản lý'))}<div class="pad">${updCard()}
   ${pend.length && D.me.confirm ? `<div class="grp">${tt('Chờ xác nhận "Không có người ở"')}</div><div class="card">${pend.map(x => `<div class="row" style="flex-wrap:wrap"><span class="tag" style="background:#6E6E73">${esc(x.num)}</span><span class="tx"><b>${esc(tName(x))}</b><div class="s">${tt('{n} báo', { n: x.by_user })} · ${fmt(x.status_date)}</div></span><div style="display:flex;gap:8px;width:100%"><button class="btn" style="flex:1" data-act="tact" data-a="reject" data-id="${x.id}">${tt('Không đúng')}</button><button class="btn pri" style="flex:1" data-act="tact" data-a="confirm" data-id="${x.id}">${tt('Xác nhận')}</button></div></div>`).join('')}</div>` : ''}
   ${D.me.editTerr ? `<div class="grp">${tt('Khu vực')}</div><div class="card"><button class="row" data-act="go" data-v="editTerr">${ic('scissors')}<span class="tx"><b>${tt('Sửa khu vực')}</b><div class="s">${tt('Chia đôi, gộp, đổi tên')}</div></span>${ic('chevron-right')}</button><button class="row" data-act="go" data-v="setupTerr">${ic('wand-sparkles')}<span class="tx"><b>${tt('Thêm nơi mới hoặc chia lại')}</b><div class="s">${tt('{n} khu vực hiện có', { n: D.territories.length })}</div></span>${ic('chevron-right')}</button></div>` : ''}
   ${D.me.admin ? `<div class="grp">${tt('Người dùng')}</div><div class="card">${D.users.map(u => `<div class="row"><span class="av" style="background:#8E8E93;width:40px;height:40px">${esc((u.name.split(' ').pop() || '?')[0])}</span><span class="tx"><b>${esc(u.name)}</b><div class="s">${tt(u.roleName)}${u.admin ? ' · ' + tt('quản lý') : ''}${D.tg ? ' · ' + (u.tg ? tt('đã vào Telegram') : tt('chưa vào Telegram')) : ''}${u.until ? ' · ' + tt('hết quyền sau {d}', { d: fmt(u.until) }) : ''}</div></span><button class="btn" data-act="euser" data-id="${u.id}" style="min-height:44px;font-size:15px">${ic('pencil')}${tt('Sửa quyền')}</button></div>`).join('')}<button class="row" data-act="invuser" style="color:var(--blue)">${ic('plus')}<span class="tx"><b>${tt('Mời người dùng mới')}</b></span></button>${D.invites ? `<button class="row" data-act="noinv">${ic('x')}<span class="tx"><b>${tt('Hủy {n} link mời chưa dùng', { n: D.invites })}</b><div class="s">${tt('Khi gửi nhầm người hoặc nghi link bị lộ')}</div></span></button>` : ''}</div>
@@ -494,7 +599,7 @@ function addStops(m) {
   m.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2, 14, 6, 17, 10], 'circle-color': '#FF7A00', 'circle-stroke-color': '#fff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 14, 2] } });
 }
 const stopsFC = l => fc((l || []).map(p => T.point(p)));
-const stopsIn = x => { const f = T.feature(x.geom), b = T.bbox(f); return ((D.settings && D.settings.stops) || []).filter(p => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && T.booleanPointInPolygon(p, f)); };
+const stopsIn = x => { const b = x._b ||= boxOf(x.geom); return ((D.settings && D.settings.stops) || []).filter(p => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && inGeom(p, x.geom)); };
 let bMemo = null;
 function boundaryGeom() { // everything chosen or drawn
   const g = readyAreas(); if (!g.length) return null;
@@ -944,16 +1049,17 @@ const RDESC = {
   co: 'Xem tất cả và nhận khu vực. Không sửa thông tin người.', subco: 'Giống giám thị vòng quanh, chỉ đến ngày hết quyền.',
 };
 const A = {
-  back, closesheet: (e, el) => { if (e.target === el) closeSheet(); }, x: closeSheet,
+  back, maplib: () => { readForm(); render(); }, again: () => start(), closesheet: (e, el) => { if (e.target === el) closeSheet(); }, x: closeSheet,
   lang: (e, el) => { setLang(el.dataset.v); if (D) render(); else start(); },
-  go: (e, el) => go(el.dataset.v, el.dataset.id),
+  go: (e, el) => { if (el.dataset.v === 'check') CK = []; go(el.dataset.v, el.dataset.id); },
   new: () => { F = newForm(); go('new'); },
-  edit: (e, el) => { const p = byId[el.dataset.id]; F = newForm({ ...p, birth: p.birth || '', age: p.age || '', photo: null }); go('new'); },
+  edit: (e, el) => { const p = byId[el.dataset.id]; F = newForm({ ...p, placed: true, birth: p.birth || '', age: p.age || '', photo: null }); go('new'); },
   f: (e, el) => { readForm(); let v = el.dataset.v; v = v === 'true' ? true : v === 'false' ? false : /^\d$/.test(v) ? +v : v; F[el.dataset.k] = v; const m = maps[0]; const cam = m && [m.getCenter(), m.getZoom()]; render(); if (cam && maps[0]) maps[0].jumpTo({ center: cam[0], zoom: cam[1] }); },
-  gps: () => locateMe(() => maps[0]?.flyTo({ center: POS, zoom: 18 })),
+  gps: () => locateMe(() => { if (F) { F.placed = true; [F.lng, F.lat] = POS; const e = $('#pickt'); if (e) e.innerHTML = pickTxt(terrAt(POS)); } maps[0]?.flyTo({ center: POS, zoom: 18 }); if (ACC > 80) toast(t('Vị trí chỉ đúng trong khoảng {n} m. Xin kéo bản đồ đến đúng nhà.', { n: Math.round(ACC) })); }),
   savenew: () => {
     readForm(); const f = F;
     if (f.met && !f.gender) { toast(t('Xin chọn Nam hay Nữ')); return; }
+    if (!f.placed) { toast(t('App chưa biết anh chị đang ở đâu. Xin bật vị trí, hoặc kéo bản đồ đến đúng nhà.')); return; }
     const near = !f.id && live().find(p => km([p.lng, p.lat], [f.lng, f.lat]) < 0.06);
     if (near) { sheet(`<h2>${tt('Có phải người này không?')}</h2><div style="color:var(--sub)">${tt('Đã có một người được lưu cách đây {n} m.', { n: Math.round(km([near.lng, near.lat], [f.lng, f.lat]) * 1000) })}</div><div class="card">${row(near)}</div><div class="grid2"><button class="btn" data-act="dupnew">${tt('Không, lưu người mới')}</button><button class="btn pri" data-act="dupopen" data-id="${near.id}">${tt('Đúng, mở người này')}</button></div>`); return; }
     savePerson();
@@ -1013,8 +1119,24 @@ const A = {
   remind: async () => { await api('PUT', '/settings', { remind: !D.settings.remind }); await load(); render(); },
   lock: async () => { await api('PUT', '/settings', { locked: !D.settings.locked }); await load(); render(); toast(D.settings.locked ? t('Đã tạm khóa app với mọi người trừ trưởng lão') : t('Đã mở khóa app')); },
   demo: () => sheet(`<h2>${tt('Tạo người mẫu')}</h2><div>${tt('App tạo người giả với tên, tuổi, ghi chú và lần thăm giả, đặt ngẫu nhiên trong các khu vực. Dùng để trình diễn; xóa bằng một nút.')}</div><div class="grp" style="margin:0">${tt('Bao nhiêu người?')}</div><select class="field" id="dn"><option>30</option><option selected>60</option><option>120</option></select><button class="btn pri" data-act="dodemo">${ic('sparkles')}${tt('Tạo')}</button>`),
-  dodemo: () => makeDemo(+$('#dn').value),
+  dodemo: async () => { const n = +$('#dn').value; busy(); await libs(); await makeDemo(n); },
   undemo: async () => { await api('DELETE', '/demo'); await load(); render(); toast(t('Đã xóa người mẫu')); },
+  recheck: () => { CK = []; runCheck(); },
+  ckloc: () => locateMe(() => { CK = []; runCheck(); }),
+  tgreset: async () => { await api('POST', '/tg/reset'); toast(t('Đã nối lại bot')); CK = []; runCheck(); },
+  upd: () => sheet(`<h2>${tt('Có bản mới')}</h2><div>${esc(VER.last.notes?.[LANG] || VER.last.notes?.vi || '')}</div><div class="note">${tt('Mất khoảng 2 phút. Dữ liệu của hội thánh giữ nguyên. Mọi người vẫn dùng app được trong lúc đó.')}</div>${VER.hook ? `<button class="btn pri" data-act="doupd">${ic('check')}${tt('Cập nhật')}</button>` : `<div class="card pad"><b>${tt('Cách cập nhật')}</b><ol style="margin:8px 0 0;padding-left:22px"><li>${tt('Mở dash.cloudflare.com, vào Workers & Pages, chọn app.')}</li><li>${tt('Mở Deployments, chọn lần build trên cùng, bấm Retry build.')}</li><li>${tt('Chờ khoảng 2 phút rồi mở lại app.')}</li></ol><div class="note">${tt('Muốn cập nhật bằng một nút: xem phần Cập nhật trong bản hướng dẫn.')}</div></div>`}<button class="btn" data-act="x">${tt('Để sau')}</button>`),
+  doupd: async () => {
+    const from = VER.v; await api('POST', '/update');
+    sheet(`<h2>${tt('Đang cập nhật')}</h2><div class="prog"><i id="updp" style="width:4%"></i></div><div class="note">${tt('Khoảng 2 phút. Có thể đóng khung này, việc cập nhật vẫn chạy.')}</div><button class="btn" data-act="x">${tt('Đóng')}</button>`);
+    for (let i = 1; i <= 48; i++) {
+      await new Promise(ok => setTimeout(ok, 10000));
+      const e = $('#updp'); if (e) e.style.width = Math.min(95, 4 + i * 6) + '%';
+      const v = await fetch('/version.json', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+      if (v && v.v > from) { if (idle() || e) { sheet(`<h2>${tt('Đã cập nhật')}</h2><button class="btn pri" data-act="reloadapp">${tt('Mở bản mới')}</button>`); } else toast(t('Đã cập nhật. Đóng app rồi mở lại để dùng bản mới.')); return; }
+    }
+    if ($('#updp')) sheet(`<h2>${tt('Cập nhật chưa xong')}</h2><div>${tt('App hiện tại vẫn chạy bình thường. Xin thử lại sau, hoặc xem mục Deployments trên Cloudflare.')}</div><button class="btn" data-act="x">${tt('Đóng')}</button>`);
+  },
+  reloadapp: () => location.reload(),
   tip: () => sheet(`<h2>${tt('Video ký hiệu cho từng nút')}</h2><div>${tt('Giữ ngón tay lên một nút khoảng nửa giây để xem video ký hiệu giải thích nút đó.')}</div><div class="note">${tt('Video đang được quay; hiện chỉ có khung trống.')}</div><button class="btn pri" data-act="x">${tt('Đã hiểu')}</button>`),
   slv: (e, el) => slv(el.dataset.n),
   pen: () => { TS.tool = 'draw'; penMode(true); },
@@ -1130,7 +1252,7 @@ if (TG) document.addEventListener('click', e => { const a = e.target.closest('a[
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'aq') A.asearch(); });
 document.addEventListener('input', e => { if (e.target.id === 'aq' && TS) TS.q = e.target.value; });
 let ht, held = false;
-document.addEventListener('pointerdown', e => { const b = e.target.closest('#app button,#app .tile'); held = false; if (!b || b.dataset.act === 'lang') return; ht = setTimeout(() => { held = true; slv(b.textContent.trim().slice(0, 40)); }, 650); });
+document.addEventListener('pointerdown', e => { const b = e.target.closest('#app button,#app .tile'); held = false; if (!SLV || !b || b.dataset.act === 'lang') return; ht = setTimeout(() => { held = true; slv(b.textContent.trim().slice(0, 40)); }, 650); });
 ['pointerup', 'pointercancel'].forEach(n => document.addEventListener(n, () => { clearTimeout(ht); setTimeout(() => held = false, 0); }));
 document.addEventListener('pointermove', e => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 4) clearTimeout(ht); });
 document.addEventListener('change', e => {
@@ -1147,10 +1269,13 @@ document.addEventListener('change', e => {
 const screen = html => { $('#app').innerHTML = `<div class="center">${html}</div>`; };
 const langBlock = () => `<div class="grp" style="margin:0">Ngôn ngữ · Language · 언어 · 言語</div>${langPicker()}`;
 async function start() {
-  if (!$('#sprite').innerHTML) try { $('#sprite').innerHTML = await (await fetch('/sprite.svg')).text(); } catch (e) {}
+  if (!$('#sprite').innerHTML) fetch('/sprite.svg').then(r => r.ok ? r.text() : '').then(x => { $('#sprite').innerHTML = x; }).catch(() => {});
   const inTg = TG ? { initData: TG.initData, lang: LANG } : {};
   let join = (location.hash.match(/join=([a-z0-9]+)/) || [])[1];
-  let st; try { st = await api('GET', '/status'); } catch (e) { screen(`<h1>${tt('Chưa có mạng')}</h1><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>`); return; }
+  const offline = () => { addEventListener('online', () => { if (!D) start(); }, { once: true }); screen(`${ic('wifi-off')}<h1>${tt('Chưa có mạng')}</h1><div style="color:var(--sub)">${tt('App tự mở lại khi có mạng.')}</div><button class="btn pri" data-act="again">${tt('Thử lại')}</button>`); };
+  let st = {}, lg = null;
+  try { if (TG && !TOK) { lg = await tgLogin(); st = { setup: !!lg.setup }; } else if (!TOK) st = await api('GET', '/status'); }
+  catch (e) { if (e.offline) return offline(); screen(`${ic('lock')}<h1>${tt('Chưa vào được')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" data-act="again">${tt('Thử lại')}</button>${langBlock()}`); return; }
   if (st.setup) {
     const keep = id => document.getElementById(id)?.value || '';
     const old = { sc: keep('sc'), sn: keep('sn'), sr: keep('sr'), sk: keep('sk') };
@@ -1164,10 +1289,7 @@ async function start() {
     return;
   }
   let tgName = ''; st.name = '';
-  if (TG && !TOK) {
-    try { const r = await tgLogin(); if (r.join) { join = 'tg'; tgName = r.name; st.name = r.congregation; } else if (!r.token) { needInvite(); return; } }
-    catch (e) { screen(`${ic('lock')}<h1>${tt('Chưa vào được')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>${langBlock()}`); return; }
-  }
+  if (lg && !lg.token) { if (!lg.join) { needInvite(); return; } join = 'tg'; tgName = lg.name; st.name = lg.congregation; }
   if (join && !TOK) {
     const old = document.getElementById('jn')?.value || tgName;
     screen(`${langBlock()}${ic('users')}<h1>${tt('Chào mừng')}</h1><div style="color:var(--sub)">${st.name ? tt('Anh chị được mời vào app Tìm người Điếc của {n}.', { n: st.name }) : tt('Anh chị được mời vào app Tìm người Điếc.')}</div><div class="grp" style="margin:0">${tt('Tên của anh chị')}</div><input class="field" id="jn" placeholder="${tt('Họ và tên')}" value="${esc(old)}"><button class="btn pri" id="jgo">${ic('check')}${tt('Vào app')}</button><div id="jerr" style="color:var(--red)"></div>`);
@@ -1177,13 +1299,14 @@ async function start() {
   try { await load(); }
   catch (e) {
     if (e.status === 423) { screen(`${ic('lock')}<h1>${tt('App đang tạm khóa')}</h1><div style="color:var(--sub)">${tt('Trưởng lão đã tạm khóa app. Dữ liệu vẫn an toàn. Xin liên hệ trưởng lão.')}</div>${langBlock()}`); return; }
-    if (e.status !== 401) { screen(`<h1>${tt('Có lỗi')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" onclick="location.reload()">${tt('Thử lại')}</button>`); return; }
+    if (e.offline) return offline();
+    if (e.status !== 401) { screen(`<h1>${tt('Có lỗi')}</h1><div style="color:var(--sub)">${esc(e.message)}</div><button class="btn pri" data-act="again">${tt('Thử lại')}</button>`); return; }
     needInvite(st.tg?.bot); return;
   }
   const q = new URLSearchParams(location.search), tid = +q.get('t');
   if (tid && terrById[tid]) stack = [['home'], ['terr', tid]]; else if (q.get('go') === 'admin' && (D.me.admin || D.me.confirm)) stack = [['home'], ['admin']];
   if (location.search) history.replaceState(null, '', '/' + location.hash);
-  startLocate(); render(); flush();
+  startLocate(); render(); flush(); setTimeout(() => libs().catch(() => {}), 1200); setTimeout(askVersion, 4000);
 }
 const needInvite = bot => screen(`${ic(bot ? 'send' : 'lock')}<h1>${bot ? tt('Mở bằng Telegram') : tt('Cần link mời')}</h1><div style="color:var(--sub)">${bot ? tt('App này dùng trong Telegram. Nếu chưa có trong app, xin trưởng lão gửi cho anh chị một link mời.') : tt('Xin trưởng lão gửi cho anh chị một link mời để vào app.')}</div>${bot ? `<a class="btn pri" style="text-decoration:none" href="https://t.me/${esc(bot)}">${ic('send')}${tt('Mở Telegram')}</a>` : ''}${langBlock()}`);
 if (TG) {

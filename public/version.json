@@ -1,0 +1,10 @@
+{
+  "v": 2,
+  "date": "2026-12-23",
+  "notes": {
+    "vi": "Chạy tốt hơn khi mạng yếu và trên điện thoại cũ. Có trang Kiểm tra app và nút Cập nhật.",
+    "en": "Works better on weak networks and older phones. Adds the Check the app page and the Update button.",
+    "ko": "약한 네트워크와 오래된 휴대폰에서 더 잘 작동합니다. 앱 점검 페이지와 업데이트 버튼이 추가되었습니다.",
+    "ja": "電波が弱い場所や古い電話でも使いやすくなりました。アプリの点検ページと更新ボタンを追加しました。"
+  }
+}
